@@ -15,12 +15,19 @@ from crossloop.storage.news_store import NewsStore
 
 if TYPE_CHECKING:
     from crossloop.creator.puzzle_agent import NewsCreatorAgent
+    from crossloop.storage.learning_store import LearningStore
 
 
 class PuzzlePipeline:
-    def __init__(self, store: NewsStore, agent: NewsCreatorAgent) -> None:
+    def __init__(
+        self,
+        store: NewsStore,
+        agent: NewsCreatorAgent,
+        learning_store: LearningStore | None = None,
+    ) -> None:
         self.store = store
         self.agent = agent
+        self.learning_store = learning_store
 
     def generate_puzzle(
         self, news_date: date, *, refresh: bool = False, seed: int | None = None
@@ -47,7 +54,8 @@ class PuzzlePipeline:
                 max_layouts=self.agent.search_config.max_layouts,
             )
 
-        result = self.agent.create_puzzle(news_date, pool, acquisition.articles, LearningState())
+        learning_state = self.learning_store.load() if self.learning_store else LearningState()
+        result = self.agent.create_puzzle(news_date, pool, acquisition.articles, learning_state)
         self.store.save_puzzle_draft(result)
         return result
 

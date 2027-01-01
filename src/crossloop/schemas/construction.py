@@ -31,6 +31,17 @@ class LayoutScore(BaseModel):
     compactness: float = Field(ge=0.0, le=1.0, description="Smaller bounding box scores higher")
     total: float = Field(ge=0.0, le=1.0, description="Weighted average of the above")
 
+    difficulty_fit: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Phase 6: how close predicted persona scores land to the 5-6 target band; "
+        "None when no learned difficulty model was supplied",
+    )
+    predicted_scores: dict[str, float] | None = Field(
+        default=None, description="Phase 6: predicted expected_solved per persona, diagnostic only"
+    )
+
 
 class ConstructionStats(BaseModel):
     """What happened during a successful construction search."""
@@ -49,6 +60,12 @@ class ConstructionStats(BaseModel):
     direction_counts: dict[str, int] = Field(default_factory=dict)
     intersection_count: int = 0
     best_score: LayoutScore | None = None
+
+    difficulty_limitation: str | None = Field(
+        default=None,
+        description="Phase 6: recorded honestly when the candidate pool could not satisfy the "
+        "predicted difficulty target for one or more personas, no matter which layout was chosen",
+    )
 
 
 class ConstructionFailure(BaseModel):

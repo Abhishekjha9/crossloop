@@ -20,21 +20,42 @@ from crossloop.schemas.construction import (
     ConstructionStats,
     LayoutScore,
 )
+from crossloop.schemas.learning import AdaptivePolicy
 from crossloop.schemas.news import NewsAcquisitionResult
 from crossloop.schemas.puzzle import CrosswordPuzzle, CrosswordWord, NewsSource
 
 
-def best_clue_by_answer(pool: CandidatePool) -> dict[str, ClueCandidate]:
-    """Pick the highest-quality clue variant for each unique answer."""
+def best_clue_by_answer(
+    pool: CandidatePool, policy: AdaptivePolicy | None = None
+) -> dict[str, ClueCandidate]:
+    """Pick the clue variant for each unique answer.
+
+    With no policy (or a neutral one), picks the highest-quality variant --
+    identical to pre-Phase-6 behavior. With a non-neutral policy, defers to
+    `select_clue_variant` so future puzzles can lean toward clearer/more
+    accessible or more indirect/less-familiar variants based on how past
+    rounds actually played -- never by changing wording, only by choosing
+    among already-verified variants.
+    """
+    if policy is None:
+        return {
+            answer: max(variants, key=lambda c: c.quality.total)
+            for answer, variants in pool.by_answer().items()
+        }
+    from crossloop.learning.policy import select_clue_variant
+
     return {
-        answer: max(variants, key=lambda c: c.quality.total)
+        answer: select_clue_variant(variants, policy)
         for answer, variants in pool.by_answer().items()
     }
 
 
 class PuzzleConstructor:
-    def __init__(self, scorer: PuzzleScorer | None = None) -> None:
+    def __init__(
+        self, scorer: PuzzleScorer | None = None, policy: AdaptivePolicy | None = None
+    ) -> None:
         self.scorer = scorer or DefaultPuzzleScorer()
+        self.policy = policy
 
     def construct(
         self,
@@ -47,7 +68,7 @@ class PuzzleConstructor:
         articles_by_id = {a.article_id: a for a in acquisition.articles}
         clue_by_answer = {
             answer: candidate
-            for answer, candidate in best_clue_by_answer(pool).items()
+            for answer, candidate in best_clue_by_answer(pool, self.policy).items()
             if candidate.source_article_id in articles_by_id
         }
 
@@ -124,6 +145,9 @@ class PuzzleConstructor:
                         url=str(article.url),
                         published_date=article.published_date,
                     ),
+                    depth=candidate.depth,
+                    style=candidate.style,
+                    familiarity=candidate.familiarity,
                 )
             )
         words.sort(key=lambda w: (int(w.id[:-1]), w.id[-1]))
@@ -147,6 +171,20 @@ class PuzzleConstructor:
             plays=[],
             internal_notes="draft: no gameplay yet, not submission-ready",
         )
+        limitation = None
+        if best_score.predicted_scores:
+            off_target = {
+                persona: round(score, 2)
+                for persona, score in best_score.predicted_scores.items()
+                if not (5.0 <= score <= 6.0)
+            }
+            if off_target:
+                limitation = (
+                    "best available layout's predicted scores fall outside the 5-6 target "
+                    f"band for: {off_target}; candidate pool may need more variants at the "
+                    "depth/style/familiarity the adaptive policy is currently favoring"
+                )
+
         stats = ConstructionStats(
             news_date=news_date,
             seed=config.seed,
@@ -160,5 +198,6 @@ class PuzzleConstructor:
             direction_counts={"across": across, "down": down},
             intersection_count=final_grid.intersection_count(best_layout),
             best_score=best_score,
+            difficulty_limitation=limitation,
         )
         return ConstructionResult(news_date=news_date, puzzle=puzzle, stats=stats)

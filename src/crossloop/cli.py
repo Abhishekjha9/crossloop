@@ -20,6 +20,7 @@ from crossloop.creator import (
     NewsCreatorAgent,
     SemanticVerifier,
 )
+from crossloop.learning.engine import LearningEngine
 from crossloop.llm import create_provider, register_default_providers
 from crossloop.news import (
     CategoryAcquirer,
@@ -34,9 +35,11 @@ from crossloop.news import (
 from crossloop.player import CrosswordPlayerAgent, GameSimulationPipeline, PlayerExecutionError
 from crossloop.player.prompts import PROMPT_VERSION as PLAYER_PROMPT_VERSION
 from crossloop.schemas.construction import ConstructionResult
+from crossloop.schemas.gameplay import PlayTelemetry
+from crossloop.schemas.learning import LearningState
 from crossloop.schemas.persona import PERSONAS
 from crossloop.schemas.puzzle import CrosswordPuzzle
-from crossloop.storage import NewsStore
+from crossloop.storage import LearningStore, NewsStore
 from crossloop.vendor.check_puzzle import check
 
 app = typer.Typer(
@@ -112,7 +115,7 @@ def _build_puzzle_pipeline(seed: int | None = None) -> PuzzlePipeline:
         max_layouts=settings.puzzle_max_layouts,
     )
     agent = NewsCreatorAgent(constructor=PuzzleConstructor(), search_config=search_config)
-    return PuzzlePipeline(store=store, agent=agent)
+    return PuzzlePipeline(store=store, agent=agent, learning_store=_build_learning_store())
 
 
 def _parse_date(value: str) -> date_type:
@@ -133,6 +136,11 @@ def _load_puzzle_from_path(path: Path) -> CrosswordPuzzle:
             raise typer.BadParameter(f"{path} has no constructed puzzle (construction failed)")
         return result.puzzle
     return CrosswordPuzzle.model_validate(data)
+
+
+def _build_learning_store() -> LearningStore:
+    settings = get_settings()
+    return LearningStore(settings.db_path)
 
 
 def _build_player_pipeline() -> GameSimulationPipeline:
@@ -450,6 +458,81 @@ def simulate(
         typer.echo(f"  - {message}")
     if errors:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def train(
+    date: str = typer.Option(..., "--date", help="ISO news date, YYYY-MM-DD"),
+    round_id: str | None = typer.Option(
+        None, "--round-id", help="Defaults to the puzzle_id for that date"
+    ),
+) -> None:
+    """Train the adaptive difficulty model from one date's real gameplay.
+
+    Reads the already-cached candidate pool, final puzzle (with plays), and
+    per-persona play telemetry for --date; never fabricates or replays
+    gameplay. Idempotent: re-running with the same round id is a no-op.
+    """
+    news_date = _parse_date(date)
+    settings = get_settings()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+
+    pool = store.load_candidate_pool(news_date)
+    puzzle = store.load_final_puzzle(news_date)
+    if pool is None or puzzle is None:
+        typer.echo(f"no cached candidate pool / final puzzle for {news_date}; run simulate first")
+        raise typer.Exit(code=1)
+
+    telemetry_by_persona: dict[str, PlayTelemetry] = {}
+    for persona in PERSONAS:
+        entry = store.load_play_cache(news_date, persona)
+        if entry is not None:
+            telemetry_by_persona[persona] = entry.telemetry
+
+    learning_store = _build_learning_store()
+    state = learning_store.load()
+    rid = round_id or puzzle.puzzle_id
+    already_trained = state.has_round(rid) or state.policy.frozen
+    updated = LearningEngine().apply_round(
+        state, round_id=rid, news_date=news_date, puzzle=puzzle, pool=pool,
+        telemetry_by_persona=telemetry_by_persona,
+    )  # fmt: skip
+    learning_store.save(updated)
+
+    if not already_trained and updated.update_history:
+        typer.echo(updated.update_history[-1].explanation)
+    else:
+        typer.echo(f"round {rid} already trained on (or policy frozen); no change")
+
+
+@app.command(name="inspect-learning")
+def inspect_learning() -> None:
+    """Show the current learning state: policy, rounds trained, bucket summary."""
+    state = _build_learning_store().load()
+    typer.echo(f"round_number={state.round_number} policy_frozen={state.policy.frozen}")
+    typer.echo(f"policy: {state.policy.model_dump()}")
+    typer.echo(f"rounds trained: {list(state.difficulty_model.observations_by_round)}")
+    for record in state.update_history:
+        typer.echo(f"  - {record.explanation}")
+
+
+@app.command(name="reset-learning")
+def reset_learning() -> None:
+    """Reset all learned state back to the initial prior/neutral policy."""
+    _build_learning_store().save(LearningState())
+    typer.echo("learning state reset")
+
+
+@app.command(name="freeze-learning")
+def freeze_learning(
+    unfreeze: bool = typer.Option(False, "--unfreeze", help="Unfreeze instead of freeze"),
+) -> None:
+    """Freeze (or unfreeze) the adaptive policy so further rounds stop changing it."""
+    learning_store = _build_learning_store()
+    state = learning_store.load()
+    new_policy = state.policy.model_copy(update={"frozen": not unfreeze})
+    learning_store.save(state.model_copy(update={"policy": new_policy}))
+    typer.echo(f"policy frozen={not unfreeze}")
 
 
 if __name__ == "__main__":

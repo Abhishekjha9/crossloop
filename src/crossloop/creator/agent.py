@@ -18,6 +18,7 @@ from datetime import date
 
 from crossloop.schemas.clue import CandidatePool
 from crossloop.schemas.construction import ConstructionResult
+from crossloop.schemas.gameplay import PlayTelemetry
 from crossloop.schemas.learning import LearningState
 from crossloop.schemas.news import NewsArticle
 from crossloop.schemas.puzzle import CrosswordPuzzle
@@ -39,7 +40,17 @@ class CreatorAgent(ABC):
 
     @abstractmethod
     def update_from_round(
-        self, learning_state: LearningState, puzzle: CrosswordPuzzle
+        self,
+        learning_state: LearningState,
+        puzzle: CrosswordPuzzle,
+        candidate_pool: CandidatePool | None = None,
+        telemetry_by_persona: dict[str, PlayTelemetry] | None = None,
     ) -> LearningState:
-        """Derive the next LearningState from how personas played `puzzle`."""
+        """Derive the next LearningState from how personas played `puzzle`.
+
+        `candidate_pool` and `telemetry_by_persona` are optional so the ABC
+        contract stays satisfiable with only the official `puzzle.plays`
+        shape; passing them enables richer clue-metadata features and the
+        malformed-response exclusion described in the Phase 6 report.
+        """
         raise NotImplementedError

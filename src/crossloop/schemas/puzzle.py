@@ -48,6 +48,16 @@ class CrosswordWord(BaseModel):
     topic: str
     source: NewsSource
 
+    depth: str | None = Field(
+        default=None, description="Creator-internal: clue knowledge depth; never submitted"
+    )
+    style: str | None = Field(
+        default=None, description="Creator-internal: clue style; never submitted"
+    )
+    familiarity: float | None = Field(
+        default=None, description="Creator-internal: answer familiarity; never submitted"
+    )
+
     @model_validator(mode="after")
     def _validate(self) -> CrosswordWord:
         if not _WORD_ID_RE.fullmatch(self.id):

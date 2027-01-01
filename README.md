@@ -270,6 +270,10 @@ uv run crossloop generate-puzzle --date 2024-01-01 --seed 42   # no LLM calls
 uv run crossloop inspect-puzzle --date 2024-01-01          # read-only cache summary
 uv run crossloop play --puzzle <path> --persona sports_fan # single persona
 uv run crossloop simulate --puzzle <path> --output <path>  # all 3 personas, exports official JSON
+uv run crossloop train --date 2024-01-01                   # Bayesian update from real gameplay
+uv run crossloop inspect-learning                           # policy + bucket summary, read-only
+uv run crossloop reset-learning                              # back to fresh prior/neutral policy
+uv run crossloop freeze-learning [--unfreeze]                 # stop/resume future policy changes
 ```
 
 `ingest`/`extract-facts`/`prepare-news`/`generate-clues`/`generate-puzzle`/`play`/`simulate`
@@ -572,12 +576,37 @@ re-send the full remaining-clues list and persona news context every turn
 (no incremental/delta context), which is simple and cache-friendly per
 playthrough but not token-minimal for late-game turns.
 
-## Readiness for Phase 6
+## Phase 6: Adaptive Learning Engine
 
-Acquisition, extraction, clue generation, grid construction, and now real
-player simulation with a referee are all implemented, tested, and produce
-genuine, official-checker-compatible final puzzles end-to-end. Phase 6
-(adaptive learning) can consume `PlayTelemetry`/`PlayResult` history per
-date via `NewsStore` and the pluggable `PuzzleScorer` interface
-(`crossloop/construction/scoring.py`) to add a learned, persona-specific
-solve-probability component -- without changing any upstream schema.
+A hierarchical Beta-Bernoulli difficulty model (`crossloop/learning/bayesian_model.py`)
+turns real `PlayTelemetry` into persona-specific solve-probability estimates,
+with backoff through `global -> persona -> persona+accessibility ->
+...+depth -> ...+style` so sparse per-round data never overfits a single
+puzzle's worth of gameplay. `LearnedPuzzleScorer` (`learning/learned_scorer.py`)
+wraps the existing `PuzzleScorer` interface unchanged, blending in a
+`difficulty_fit` term (`sum((expected_solved-5.5)^2)`, minimized) alongside
+editorial quality -- using creator-side predictions only, never live replay.
+`AdaptivePolicy` (`learning/policy.py`) biases which already-verified clue
+variant gets picked (style/depth/familiarity) based on how the last round
+actually played, never by changing wording. `LearningEngine.apply_round`
+(`learning/engine.py`) is atomic/idempotent per round id, excludes
+malformed-LLM-response attempts from training (player behavior itself is
+unchanged), and never counts an unattempted clue as incorrect. State
+persists via the existing `LearningStore` (SQLite) and supports
+export/load/reset/freeze. See `tests/test_bayesian_model.py`,
+`tests/test_learning_engine.py` (trained on the real, cached 2024-01-01
+Phase 5 gameplay -- not fabricated), and `tests/test_player_integrity.py`.
+
+Not yet implemented (explicit Phase 6 scope limit): the full five-round
+self-improvement orchestration loop and final held-out evaluation.
+
+## Readiness for Phase 7
+
+Acquisition, extraction, clue generation, grid construction, player
+simulation with a referee, and adaptive learning from real gameplay are all
+implemented, tested, and produce genuine, official-checker-compatible final
+puzzles end-to-end, with `generate-puzzle` automatically switching to
+learned scoring/policy once `crossloop train` has recorded at least one
+round. Phase 7 can add the multi-round orchestration loop and held-out
+evaluation on top of `LearningEngine`/`LearningStore` without further
+schema changes.
