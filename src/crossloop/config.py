@@ -29,6 +29,24 @@ class Settings(BaseSettings):
 
     random_seed: int = Field(default=42)
 
+    # News acquisition
+    news_user_agent: str = Field(
+        default="CrossLoopBot/0.1 (research project; contact: dev@example.invalid)"
+    )
+    news_request_timeout_seconds: float = Field(default=15.0)
+    news_min_full_text_chars: int = Field(
+        default=400, description="Below this, a fetched body counts as headline-only"
+    )
+
+    # LLM request handling
+    llm_timeout_seconds: float = Field(default=30.0)
+    llm_max_retries: int = Field(default=3)
+    llm_retry_base_delay_seconds: float = Field(default=1.0)
+
+    # Dates held out for final evaluation: training/Phase-2-3 code must never
+    # read or write news/fact data for these dates without explicit override.
+    held_out_eval_dates: list[str] = Field(default_factory=list)
+
 
 def get_settings() -> Settings:
     """Load settings fresh from the current environment / .env file."""

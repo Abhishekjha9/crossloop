@@ -11,3 +11,4 @@ data/*.db
 output/*.json
 !output/.gitkeep
 .DS_Store
+data/news/

@@ -1,10 +1,24 @@
-from crossloop.llm.base import LLMMessage, LLMProvider, LLMResponse
+from crossloop.llm.base import (
+    LLMError,
+    LLMMessage,
+    LLMProvider,
+    LLMRequestError,
+    LLMResponse,
+    LLMResponseError,
+    LLMUsage,
+)
+from crossloop.llm.bootstrap import register_default_providers
 from crossloop.llm.factory import create_provider, register_provider
 
 __all__ = [
+    "LLMError",
     "LLMMessage",
     "LLMProvider",
+    "LLMRequestError",
     "LLMResponse",
+    "LLMResponseError",
+    "LLMUsage",
     "create_provider",
+    "register_default_providers",
     "register_provider",
 ]

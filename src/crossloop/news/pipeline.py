@@ -1,0 +1,99 @@
+"""Orchestrates ingestion -> extraction -> grounding -> storage for one date."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from crossloop.news.fact_extractor import FactExtractor
+from crossloop.news.ingestion import NewsIngestor
+from crossloop.news.validator import FactValidator
+from crossloop.schemas.news import ExtractionStats, FactBank, NewsAcquisitionResult
+from crossloop.storage.news_store import NewsStore
+
+
+class NewsPipeline:
+    """Phase 2 end-to-end pipeline: `prepare_news` runs all of it."""
+
+    def __init__(
+        self,
+        source: NewsIngestor,
+        store: NewsStore,
+        validator: FactValidator,
+        extractor: FactExtractor | None = None,
+    ) -> None:
+        self.source = source
+        self.store = store
+        self.validator = validator
+        self.extractor = extractor
+
+    def ingest(self, news_date: date, refresh: bool = False) -> NewsAcquisitionResult:
+        if not refresh and self.store.has_articles(news_date):
+            cached = self.store.load_acquisition(news_date)
+            if cached is not None:
+                return cached
+        result = self.source.fetch(news_date)
+        self.store.save_acquisition(result)
+        return result
+
+    async def extract_facts(self, news_date: date, refresh: bool = False) -> FactBank:
+        if not refresh and self.store.has_facts(news_date):
+            cached = self.store.load_fact_bank(news_date)
+            if cached is not None:
+                return cached
+        if self.extractor is None:
+            raise RuntimeError("extract_facts requires a FactExtractor (LLM provider configured)")
+
+        acquisition = self.ingest(news_date, refresh=refresh)
+        articles_by_id = {a.article_id: a for a in acquisition.articles}
+
+        all_facts = []
+        rejections = []
+        llm_requests = 0
+        total_latency = 0.0
+        total_tokens = 0
+        for article in acquisition.articles:
+            outcome = await self.extractor.extract(article)
+            all_facts.extend(outcome.facts)
+            rejections.extend(outcome.rejections)
+            if outcome.llm_response is not None:
+                llm_requests += 1
+                total_latency += outcome.llm_response.latency_seconds
+                total_tokens += outcome.llm_response.usage.total_tokens or 0
+
+        validation = self.validator.validate(all_facts, articles_by_id, news_date)
+        rejections.extend(validation.rejections)
+
+        by_topic: dict[str, int] = {}
+        for fact in validation.accepted:
+            by_topic[fact.topic] = by_topic.get(fact.topic, 0) + 1
+
+        stats = ExtractionStats(
+            news_date=news_date,
+            llm_requests=llm_requests,
+            candidates_extracted=len(all_facts),
+            accepted=len(validation.accepted),
+            rejected=len(rejections),
+            alternates=len(validation.alternates),
+            by_topic=by_topic,
+            total_latency_seconds=total_latency,
+            total_tokens=total_tokens,
+        )
+        bank = FactBank(
+            news_date=news_date,
+            facts=validation.accepted,
+            alternates=validation.alternates,
+            rejections=rejections,
+            stats=stats,
+        )
+        self.store.save_fact_bank(bank)
+        return bank
+
+    async def prepare_news(self, news_date: date, refresh: bool = False) -> FactBank:
+        self.ingest(news_date, refresh=refresh)
+        return await self.extract_facts(news_date, refresh=refresh)
+
+    def inspect(self, news_date: date) -> dict:
+        return {
+            "acquisition": self.store.load_acquisition(news_date),
+            "fact_bank": self.store.load_fact_bank(news_date),
+        }

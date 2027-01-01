@@ -28,4 +28,7 @@ def create_provider(settings: Settings) -> LLMProvider:
         model_name=settings.model_name,
         api_key=settings.api_key,
         api_base_url=settings.api_base_url,
+        timeout_seconds=settings.llm_timeout_seconds,
+        max_retries=settings.llm_max_retries,
+        retry_base_delay_seconds=settings.llm_retry_base_delay_seconds,
     )

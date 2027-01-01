@@ -1,0 +1,80 @@
+"""Date-isolated JSON snapshot storage for news acquisition and fact banks.
+
+Every date gets its own directory (`data/news/<iso-date>/`), so Phase
+3+ training code can only ever read the dates it is explicitly given. Dates
+listed in `held_out_eval_dates` additionally require `allow_eval_access=True`
+on every read/write -- a caller that doesn't pass it (i.e. all normal
+training/dev code) cannot touch held-out evaluation data, even by accident.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+from crossloop.schemas.news import FactBank, NewsAcquisitionResult
+
+_ARTICLES_FILE = "articles.json"
+_FACTS_FILE = "facts.json"
+
+
+class EvalDateAccessError(PermissionError):
+    """Raised when code tries to touch a held-out evaluation date without opting in."""
+
+
+class NewsStore:
+    def __init__(self, data_dir: Path, held_out_eval_dates: list[str] | None = None) -> None:
+        self.root = Path(data_dir) / "news"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._held_out = set(held_out_eval_dates or [])
+
+    def _guard(self, news_date: date, allow_eval_access: bool) -> None:
+        if news_date.isoformat() in self._held_out and not allow_eval_access:
+            raise EvalDateAccessError(
+                f"{news_date} is a held-out evaluation date; pass allow_eval_access=True "
+                "explicitly if this call is part of the final evaluation run"
+            )
+
+    def _dir(self, news_date: date) -> Path:
+        return self.root / news_date.isoformat()
+
+    def _writable_dir(self, news_date: date) -> Path:
+        path = self._dir(news_date)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def has_articles(self, news_date: date) -> bool:
+        return (self._dir(news_date) / _ARTICLES_FILE).exists()
+
+    def save_acquisition(
+        self, result: NewsAcquisitionResult, *, allow_eval_access: bool = False
+    ) -> None:
+        self._guard(result.news_date, allow_eval_access)
+        path = self._writable_dir(result.news_date) / _ARTICLES_FILE
+        path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+
+    def load_acquisition(
+        self, news_date: date, *, allow_eval_access: bool = False
+    ) -> NewsAcquisitionResult | None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / _ARTICLES_FILE
+        if not path.exists():
+            return None
+        return NewsAcquisitionResult.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def has_facts(self, news_date: date) -> bool:
+        return (self._dir(news_date) / _FACTS_FILE).exists()
+
+    def save_fact_bank(self, bank: FactBank, *, allow_eval_access: bool = False) -> None:
+        self._guard(bank.news_date, allow_eval_access)
+        path = self._writable_dir(bank.news_date) / _FACTS_FILE
+        path.write_text(bank.model_dump_json(indent=2), encoding="utf-8")
+
+    def load_fact_bank(
+        self, news_date: date, *, allow_eval_access: bool = False
+    ) -> FactBank | None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / _FACTS_FILE
+        if not path.exists():
+            return None
+        return FactBank.model_validate_json(path.read_text(encoding="utf-8"))
