@@ -11,11 +11,13 @@ from pathlib import Path
 import typer
 
 from crossloop.config import get_settings
+from crossloop.construction import PuzzleConstructor, PuzzlePipeline, SearchConfig
 from crossloop.creator import (
     ClueGenerationAgent,
     ClueGenerator,
     CluePipeline,
     ClueValidator,
+    NewsCreatorAgent,
     SemanticVerifier,
 )
 from crossloop.llm import create_provider, register_default_providers
@@ -92,6 +94,20 @@ def _build_clue_pipeline() -> CluePipeline:
         max_regenerations_per_fact=settings.clue_max_regenerations_per_fact,
     )
     return CluePipeline(store=store, agent=agent)
+
+
+def _build_puzzle_pipeline(seed: int | None = None) -> PuzzlePipeline:
+    settings = get_settings()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    search_config = SearchConfig(
+        seed=seed if seed is not None else settings.random_seed,
+        max_iterations=settings.puzzle_max_iterations,
+        max_backtracks=settings.puzzle_max_backtracks,
+        max_restarts=settings.puzzle_max_restarts,
+        max_layouts=settings.puzzle_max_layouts,
+    )
+    agent = NewsCreatorAgent(constructor=PuzzleConstructor(), search_config=search_config)
+    return PuzzlePipeline(store=store, agent=agent)
 
 
 def _parse_date(value: str) -> date_type:
@@ -255,6 +271,59 @@ def inspect_clues(
         typer.echo(f"  {answer} ({variants[0].topic}, {len(variants)} variant(s)):")
         for v in variants:
             typer.echo(f"    [{v.style}] {v.clue}  (quality={v.quality.total:.2f})")
+
+
+@app.command(name="generate-puzzle")
+def generate_puzzle(
+    date: str = typer.Option(..., "--date", help="ISO news date, YYYY-MM-DD"),
+    refresh: bool = typer.Option(False, "--refresh", help="Ignore cache; reconstruct the grid"),
+    seed: int | None = typer.Option(
+        None, "--seed", help="Override the search seed (defaults to CROSSLOOP_RANDOM_SEED)"
+    ),
+) -> None:
+    """Construct a draft 9x9 crossword for --date from the cached clue pool.
+
+    No LLM calls -- reproducible from cached candidates alone. The result is
+    a *draft* (no gameplay yet): it will not pass the official checker until
+    a later phase attaches real per-persona play results.
+    """
+    news_date = _parse_date(date)
+    pipeline = _build_puzzle_pipeline(seed=seed)
+    try:
+        result = pipeline.generate_puzzle(news_date, refresh=refresh, seed=seed)
+    except RuntimeError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    if result.failure is not None:
+        typer.echo(f"construction failed for {news_date}: {result.failure.model_dump()}")
+        raise typer.Exit(code=1)
+    typer.echo(f"puzzle draft for {news_date}: {result.stats.model_dump()}")
+
+
+@app.command(name="inspect-puzzle")
+def inspect_puzzle(
+    date: str = typer.Option(..., "--date", help="ISO news date, YYYY-MM-DD"),
+) -> None:
+    """Show the cached draft puzzle for --date, read-only."""
+    news_date = _parse_date(date)
+    settings = get_settings()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    result = store.load_puzzle_draft(news_date)
+    if result is None:
+        typer.echo(f"no puzzle draft cached for {news_date}; run generate-puzzle first")
+        raise typer.Exit(code=1)
+
+    if result.failure is not None:
+        typer.echo(f"construction failed: {result.failure.model_dump()}")
+        raise typer.Exit(code=1)
+
+    puzzle = result.puzzle
+    typer.echo(f"stats: {result.stats.model_dump()}")
+    for row in puzzle.grid:
+        typer.echo(f"  {row}")
+    for w in puzzle.words:
+        typer.echo(f"  {w.id:<4} {w.direction:<7} {w.answer:<9} [{w.topic}] {w.clue}")
 
 
 if __name__ == "__main__":

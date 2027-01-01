@@ -76,6 +76,19 @@ class Settings(BaseSettings):
         "(token-cost control); validation/scoring always use the full article text",
     )
 
+    # Grid construction (Phase 4) -- no LLM calls, pure search; reuses
+    # `random_seed` as the default seed so runs are reproducible by default.
+    puzzle_max_iterations: int = Field(default=5_000, ge=1, description="Per-restart budget")
+    puzzle_max_backtracks: int = Field(default=5_000, ge=1, description="Per-restart budget")
+    puzzle_max_restarts: int = Field(
+        default=10, ge=1, description="Seeded restarts tried before giving up"
+    )
+    puzzle_max_layouts: int = Field(
+        default=5,
+        ge=1,
+        description="Valid layouts collected per attempt before scoring/picking best",
+    )
+
 
 def get_settings() -> Settings:
     """Load settings fresh from the current environment / .env file."""

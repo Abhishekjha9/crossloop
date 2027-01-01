@@ -266,9 +266,11 @@ uv run crossloop validate-llm --date 2024-01-01           # one real LLM call + 
 uv run crossloop fact-report --date 2024-01-01            # fact-quality analysis report
 uv run crossloop generate-clues --date 2024-01-01          # requires an LLM API key
 uv run crossloop inspect-clues --date 2024-01-01           # read-only cache summary
+uv run crossloop generate-puzzle --date 2024-01-01 --seed 42   # no LLM calls
+uv run crossloop inspect-puzzle --date 2024-01-01          # read-only cache summary
 ```
 
-`ingest`/`extract-facts`/`prepare-news`/`generate-clues` accept `--refresh` to bypass the cache.
+`ingest`/`extract-facts`/`prepare-news`/`generate-clues`/`generate-puzzle` accept `--refresh` to bypass the cache.
 
 ## Installation
 
@@ -436,10 +438,75 @@ range at the default `max_facts=50` with adequate quota; `quality_scorer`'s
 `specificity`/`relevance` heuristics are simple word-overlap/punctuation
 signals, not semantic judgments.
 
-## Readiness for Phase 4
+## Phase 4: Crossword Construction Engine
 
-Acquisition, extraction, and clue generation are all real, tested, and
-produced genuine high-quality clues end-to-end. Phase 4 (grid construction)
-can consume `CandidatePool.by_answer()` directly via
-`NewsStore.load_candidate_pool(date)` to start placing answers on a grid,
-without further schema churn.
+`CandidatePool` -> a validated, scored, 9x9 draft `CrosswordPuzzle`, via
+`crossloop/construction/`, with zero LLM calls (pure search, reproducible
+from cache alone):
+
+- `Grid`/`can_place`: 1-indexed placement legality -- matching letters at
+  genuine intersections only; any other adjacency (run-extension before/
+  after a word, accidental parallel runs) is rejected so the grid can never
+  contain an unintended letter run.
+- `numbering.compute_numbering`: standard crossword numbering, implemented
+  independently of `check_puzzle.py` but verified byte-identical against
+  `assets/sample_puzzle.json`.
+- `solver.solve`: incrementally grows one partial layout (pick the
+  most-placeable remaining answer first, seeded-shuffle ties), rather than
+  pre-selecting which 8-of-N answers to use -- backtracks on dead ends, and
+  tries a fresh seed if one gets stuck. Each restart gets its **own**
+  iteration/backtrack budget, so one pathological seed can't starve the
+  rest. Collects several valid layouts (not just the first) for scoring.
+- `validator.validate_layout`: independent structural validation (separate
+  code path from the vendored checker) run on every candidate layout before
+  it's ever eligible to be returned as successful -- checks shape, answer
+  uniqueness/format, exact numbering-vs-placement match (the anti-accidental-
+  run check), and BFS connectivity.
+- `scoring.PuzzleScorer` (pluggable) + `DefaultPuzzleScorer`: explainable
+  `LayoutScore` (topic/source diversity, mean editorial quality,
+  intersections, across/down balance, compactness). Deliberately excludes
+  any persona-specific solve-probability signal -- Phase 6 can add that as
+  a new scorer behind the same interface.
+- `NewsCreatorAgent` (concrete `CreatorAgent`): wires `PuzzleConstructor`
+  to the rest of the system; `update_from_round` is an explicit no-op
+  (adaptive learning is Phase 5+).
+- `PuzzlePipeline`: cache-aware orchestration (`puzzle_draft.json`, same
+  date-isolation/held-out-eval guard as facts/clues).
+
+Draft puzzles (`plays=[]`) are deliberately **not** submission-ready: they
+fail the official checker's "need one play per persona" check until a
+later phase attaches real gameplay. Tests prove official-checker
+compatibility using explicitly-labelled synthetic plays (test-only, never
+generated for real puzzle files).
+
+```bash
+uv run crossloop generate-puzzle --date 2024-01-01 --seed 42   # no LLM calls
+uv run crossloop inspect-puzzle --date 2024-01-01
+```
+
+## Phase 4 implementation status
+
+Done: full select -> search -> validate -> score -> persist pipeline; 73 new
+deterministic tests (grid placement legality, numbering, independent
+structural validation, solver correctness/determinism/unsatisfiability,
+scoring, source/date preservation, duplicate-answer collapsing, official-
+checker compatibility via labelled synthetic plays, cache/date isolation,
+CLI) plus a 10-seed benchmark against the real, live Phase 3 candidate pool
+-- see Completion Report for exact numbers and sample grids. All prior-phase
+tests, lint, format, and the official sample-puzzle validator remain green.
+
+Known limitations: backtracking search can be slow in its worst case on
+small/adversarial candidate pools (a synthetic 20-word stress test took
+several seconds per seed) even though the real 32-answer live pool
+constructs in well under a second across 10/10 seeds; `compactness`
+scoring can reward sparse, spread-out layouts since it only penalizes
+bounding-box area, not empty space within it.
+
+## Readiness for Phase 5
+
+Acquisition, extraction, clue generation, and grid construction are all
+real, tested, and produce genuine, official-checker-compatible draft
+puzzles end-to-end. Phase 5 (player simulation) can consume
+`NewsStore.load_puzzle_draft(date)` and `PublicPuzzle.from_puzzle(...)`
+directly to start generating real per-persona gameplay, without further
+schema churn.

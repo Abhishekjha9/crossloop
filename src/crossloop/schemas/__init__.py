@@ -5,6 +5,12 @@ from crossloop.schemas.clue import (
     GenerationStats,
     QualityScore,
 )
+from crossloop.schemas.construction import (
+    ConstructionFailure,
+    ConstructionResult,
+    ConstructionStats,
+    LayoutScore,
+)
 from crossloop.schemas.learning import LearningState, RoundResult
 from crossloop.schemas.news import (
     AcquisitionStats,
@@ -31,12 +37,16 @@ __all__ = [
     "CandidatePool",
     "ClueCandidate",
     "ClueRejection",
+    "ConstructionFailure",
+    "ConstructionResult",
+    "ConstructionStats",
     "CrosswordPuzzle",
     "CrosswordWord",
     "ExtractionStats",
     "FactBank",
     "FactRejection",
     "GenerationStats",
+    "LayoutScore",
     "LearningState",
     "NewsAcquisitionResult",
     "NewsArticle",

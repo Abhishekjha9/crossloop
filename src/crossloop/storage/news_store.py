@@ -13,11 +13,13 @@ from datetime import date
 from pathlib import Path
 
 from crossloop.schemas.clue import CandidatePool
+from crossloop.schemas.construction import ConstructionResult
 from crossloop.schemas.news import FactBank, NewsAcquisitionResult
 
 _ARTICLES_FILE = "articles.json"
 _FACTS_FILE = "facts.json"
 _CLUES_FILE = "clues.json"
+_PUZZLE_DRAFT_FILE = "puzzle_draft.json"
 
 
 class EvalDateAccessError(PermissionError):
@@ -97,3 +99,22 @@ class NewsStore:
         if not path.exists():
             return None
         return CandidatePool.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def has_puzzle_draft(self, news_date: date) -> bool:
+        return (self._dir(news_date) / _PUZZLE_DRAFT_FILE).exists()
+
+    def save_puzzle_draft(
+        self, result: ConstructionResult, *, allow_eval_access: bool = False
+    ) -> None:
+        self._guard(result.news_date, allow_eval_access)
+        path = self._writable_dir(result.news_date) / _PUZZLE_DRAFT_FILE
+        path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+
+    def load_puzzle_draft(
+        self, news_date: date, *, allow_eval_access: bool = False
+    ) -> ConstructionResult | None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / _PUZZLE_DRAFT_FILE
+        if not path.exists():
+            return None
+        return ConstructionResult.model_validate_json(path.read_text(encoding="utf-8"))

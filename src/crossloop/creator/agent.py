@@ -4,8 +4,11 @@ The creator is the only party with access to NewsFact/ClueCandidate
 provenance and to answers. It owns CrosswordPuzzle end-to-end and is
 responsible for deriving the PublicPuzzle the player is allowed to see.
 
-Phase 1: interface only. Clue generation, grid construction and the
-self-improvement loop are implemented in later phases.
+Phase 4: `create_puzzle` now takes the Phase 3 `CandidatePool` (the grid
+constructor needs clue variants, not just raw articles) and returns a
+`ConstructionResult`, since "no valid layout found" is an expected, honestly
+reported outcome, not an exception. `update_from_round` remains a Phase 5+
+concern (adaptive learning, out of scope here).
 """
 
 from __future__ import annotations
@@ -13,22 +16,25 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import date
 
+from crossloop.schemas.clue import CandidatePool
+from crossloop.schemas.construction import ConstructionResult
 from crossloop.schemas.learning import LearningState
 from crossloop.schemas.news import NewsArticle
 from crossloop.schemas.puzzle import CrosswordPuzzle
 
 
 class CreatorAgent(ABC):
-    """Contract for turning a day's news + learning state into a puzzle."""
+    """Contract for turning a day's news + candidates into a puzzle."""
 
     @abstractmethod
     def create_puzzle(
         self,
         news_date: date,
+        candidate_pool: CandidatePool,
         articles: list[NewsArticle],
         learning_state: LearningState,
-    ) -> CrosswordPuzzle:
-        """Build a CrosswordPuzzle for `news_date`, informed by past rounds."""
+    ) -> ConstructionResult:
+        """Build (or honestly fail to build) a puzzle for `news_date`."""
         raise NotImplementedError
 
     @abstractmethod
