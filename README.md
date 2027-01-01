@@ -274,6 +274,9 @@ uv run crossloop train --date 2024-01-01                   # Bayesian update fro
 uv run crossloop inspect-learning                           # policy + bucket summary, read-only
 uv run crossloop reset-learning                              # back to fresh prior/neutral policy
 uv run crossloop freeze-learning [--unfreeze]                 # stop/resume future policy changes
+uv run crossloop estimate-training --dates d1,d2,d3,d4,d5       # preflight, no network/LLM calls
+uv run crossloop run-training --dates d1,d2,d3,d4,d5 --run-id r # live: 5-round autonomous training
+uv run crossloop run-training --dates d1,d2,d3,d4,d5 --run-id r --resume  # continue after a failure
 ```
 
 `ingest`/`extract-facts`/`prepare-news`/`generate-clues`/`generate-puzzle`/`play`/`simulate`
@@ -597,16 +600,78 @@ export/load/reset/freeze. See `tests/test_bayesian_model.py`,
 `tests/test_learning_engine.py` (trained on the real, cached 2024-01-01
 Phase 5 gameplay -- not fabricated), and `tests/test_player_integrity.py`.
 
-Not yet implemented (explicit Phase 6 scope limit): the full five-round
-self-improvement orchestration loop and final held-out evaluation.
+## Phase 7: Autonomous Training Orchestration
 
-## Readiness for Phase 7
+`TrainingOrchestrator` (`crossloop/training/orchestrator.py`) runs the
+assignment's five-round self-improvement loop as one command,
+`crossloop run-training --dates d1,d2,d3,d4,d5 --run-id <id>`, reusing the
+existing per-date pipelines (`NewsPipeline`, `CluePipeline`,
+`NewsCreatorAgent`, `GameSimulationPipeline`) unchanged and threading one
+evolving, run-scoped `LearningState` through them round by round.
+
+Key properties:
+
+* **Isolated from development telemetry.** Each run starts from a fresh
+  `AdaptivePolicy()`/`LearningState()` -- never the global `LearningStore`
+  used by `crossloop train` -- and the 2024-01-01 dev date plus any
+  configured `held_out_eval_dates` are rejected outright if passed as
+  training dates.
+* **Immutable baseline.** `policy_initial.json` is written once, before
+  round 1, and never touched again; `policy_final.json` (frozen) is written
+  only after round 5.
+* **One puzzle per round, no outcome-based selection.** Construction
+  (`NewsCreatorAgent.create_puzzle`) always runs to completion before
+  simulation starts -- there is no "play several, keep the best" path.
+* **Policy updates only after full validation.** A round's
+  `LearningEngine.apply_round` call (via `update_from_round`) only happens
+  after all three persona plays complete and the merged puzzle passes the
+  vendored `check_puzzle.py` checker.
+* **Resumable checkpoints.** `checkpoint.json` (atomic tmp-file-then-
+  rename writes) records completed dates, the evolving learning state, and
+  any `RoundFailure`. `--resume` re-enters at the first incomplete date;
+  already-completed rounds are skipped (never replayed or re-learned --
+  `apply_round` is idempotent per `puzzle_id`), and the existing per-date
+  `NewsStore`/play caches mean a retried round doesn't repeat LLM calls it
+  already made successfully (e.g. persona 1 of 3 already cached).
+* **Player invariance across resume.** `player_config_hash` (model,
+  prompt version, retry/context settings) is computed once per process and
+  checked against the checkpoint's stored value on `--resume`; a mismatch
+  raises rather than silently continuing with a changed player.
+* **Honest failure.** Any round-level exception (construction failure,
+  checker failure, exhausted LLM retries, etc.) is recorded as a
+  `RoundFailure`, the checkpoint is saved as `status="failed"`, and
+  `TrainingRunError` propagates to the CLI -- never a silently skipped or
+  fabricated round.
+* **Run artifacts**, isolated under `CROSSLOOP_TRAINING_RUNS_DIR/<run_id>/`:
+  `manifest.json`, `policy_initial.json`, `policy_final.json`,
+  `checkpoint.json`, `improvement_log.json` + `.md` (one entry per round:
+  predicted/observed scores, give-up status, distance from the 5-6 band,
+  topic/depth/style distributions, posterior mean before/after, policy
+  before/after and why, source/latency/token/checker status), and
+  `puzzles/<date>.json` per round. The underlying per-date news/fact/clue/
+  puzzle/gameplay cache remains the existing shared, date-keyed `NewsStore`
+  (each training date is expected to be used by exactly one run).
+* **Preflight**: `crossloop estimate-training --dates ...` computes an
+  LLM-request estimate from configured caps and the one real reference
+  point available (8 requests/persona/puzzle, from the genuine Phase 5 dev
+  run) -- no network or LLM calls.
+
+See `tests/test_training_orchestrator.py` for mocked-pipeline coverage of
+five-round execution, date isolation (duplicate/dev/held-out dates),
+policy propagation, checkpoint recovery after a mid-run failure, duplicate-
+update prevention on `--resume`, player-config-hash invariance, failure
+handling (no fabricated/skipped rounds), and checkpoint/log
+serialization round-trips.
+
+Not yet implemented (explicit Phase 7 scope limit): reading from the final
+held-out evaluation dates, and Phase 8 evaluation itself.
+
+## Readiness for Phase 8
 
 Acquisition, extraction, clue generation, grid construction, player
-simulation with a referee, and adaptive learning from real gameplay are all
-implemented, tested, and produce genuine, official-checker-compatible final
-puzzles end-to-end, with `generate-puzzle` automatically switching to
-learned scoring/policy once `crossloop train` has recorded at least one
-round. Phase 7 can add the multi-round orchestration loop and held-out
-evaluation on top of `LearningEngine`/`LearningStore` without further
-schema changes.
+simulation, adaptive learning, and now autonomous five-round training
+orchestration are all implemented, tested, and produce genuine,
+official-checker-compatible puzzles end-to-end. Phase 8 can run
+`run-training` against the real training dates and then evaluate the
+frozen final policy against the held-out dates without further schema or
+orchestration changes.

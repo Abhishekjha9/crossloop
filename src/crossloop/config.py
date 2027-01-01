@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default=Path("./data"))
     output_dir: Path = Field(default=Path("./output"))
     db_path: Path = Field(default=Path("./data/crossloop.db"))
+    training_runs_dir: Path = Field(
+        default=Path("./data/runs"), description="Isolated, per-run-id training artifacts"
+    )
 
     random_seed: int = Field(default=42)
 

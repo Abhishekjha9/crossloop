@@ -40,6 +40,12 @@ from crossloop.schemas.learning import LearningState
 from crossloop.schemas.persona import PERSONAS
 from crossloop.schemas.puzzle import CrosswordPuzzle
 from crossloop.storage import LearningStore, NewsStore
+from crossloop.training import (
+    TrainingOrchestrator,
+    TrainingRunError,
+    estimate_training_quota,
+    player_config_hash,
+)
 from crossloop.vendor.check_puzzle import check
 
 app = typer.Typer(
@@ -163,6 +169,41 @@ def _build_player_pipeline() -> GameSimulationPipeline:
         player=player,
         model_name=settings.model_name,
         prompt_version=PLAYER_PROMPT_VERSION,
+    )
+
+
+def _build_training_orchestrator(seed: int | None = None) -> TrainingOrchestrator:
+    settings = get_settings()
+    news_pipeline = _build_pipeline(with_llm=True)
+    clue_pipeline = _build_clue_pipeline()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    search_config = SearchConfig(
+        seed=seed if seed is not None else settings.random_seed,
+        max_iterations=settings.puzzle_max_iterations,
+        max_backtracks=settings.puzzle_max_backtracks,
+        max_restarts=settings.puzzle_max_restarts,
+        max_layouts=settings.puzzle_max_layouts,
+    )
+    creator_agent = NewsCreatorAgent(constructor=PuzzleConstructor(), search_config=search_config)
+    player_pipeline = _build_player_pipeline()
+    config_hash = player_config_hash(
+        settings.model_name,
+        PLAYER_PROMPT_VERSION,
+        settings.player_max_response_retries,
+        settings.player_context_max_chars_per_article,
+        settings.player_context_max_total_full_chars,
+    )
+    held_out = {_parse_date(d) for d in settings.held_out_eval_dates}
+    return TrainingOrchestrator(
+        news_store=store,
+        news_pipeline=news_pipeline,
+        clue_pipeline=clue_pipeline,
+        creator_agent=creator_agent,
+        player_pipeline=player_pipeline,
+        runs_dir=settings.training_runs_dir,
+        player_config_hash=config_hash,
+        random_seed=settings.random_seed,
+        held_out_eval_dates=held_out,
     )
 
 
@@ -533,6 +574,47 @@ def freeze_learning(
     new_policy = state.policy.model_copy(update={"frozen": not unfreeze})
     learning_store.save(state.model_copy(update={"policy": new_policy}))
     typer.echo(f"policy frozen={not unfreeze}")
+
+
+@app.command(name="run-training")
+def run_training(
+    dates: str = typer.Option(..., "--dates", help="5 comma-separated distinct ISO dates"),
+    run_id: str = typer.Option(
+        ..., "--run-id", help="Isolated run id under CROSSLOOP_TRAINING_RUNS_DIR"
+    ),
+    resume: bool = typer.Option(False, "--resume", help="Continue a checkpointed run"),
+    seed: int | None = typer.Option(None, "--seed", help="Override the construction search seed"),
+) -> None:
+    """Live: run the autonomous 5-round training loop end-to-end.
+
+    Consumes real LLM API quota (news extraction, clue generation/
+    verification, and persona simulation for each of the 5 rounds). Run
+    `estimate-training` first to preview expected request volume.
+    """
+    date_list = [_parse_date(d.strip()) for d in dates.split(",") if d.strip()]
+    orchestrator = _build_training_orchestrator(seed=seed)
+    try:
+        checkpoint = asyncio.run(orchestrator.run(date_list, run_id, resume=resume))
+    except TrainingRunError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"run {run_id} {checkpoint.status}: {len(checkpoint.log_entries)}/5 rounds, "
+        f"policy frozen={checkpoint.learning_state.policy.frozen}"
+    )
+    typer.echo(f"artifacts: {orchestrator.runs_dir / run_id}")
+
+
+@app.command(name="estimate-training")
+def estimate_training(
+    dates: str = typer.Option(..., "--dates", help="5 comma-separated distinct ISO dates"),
+) -> None:
+    """Preflight: estimate LLM request volume for run-training. No network/LLM calls."""
+    date_list = [_parse_date(d.strip()) for d in dates.split(",") if d.strip()]
+    settings = get_settings()
+    estimate = estimate_training_quota(len(date_list), settings)
+    typer.echo(json.dumps(estimate, indent=2))
 
 
 if __name__ == "__main__":
