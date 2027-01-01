@@ -47,18 +47,57 @@ def test_crossword_word_rejects_bad_id_format():
         CrosswordWord.model_validate(_word(id="D1"))
 
 
+def _clue_candidate(**overrides) -> dict:
+    base = dict(
+        candidate_id="c1",
+        fact_id="f1",
+        source_article_id="a1",
+        answer="MEDAL",
+        clue="A teenage sprinter's first podium finish",
+        topic="sports",
+        depth="article",
+        style="direct",
+        answer_type="concept",
+        familiarity=0.6,
+        answer_length=5,
+        evidence="her first medal",
+        quality={
+            "grounding": 0.9,
+            "clarity": 0.8,
+            "specificity": 0.7,
+            "relevance": 0.8,
+            "naturalness": 0.8,
+            "total": 0.8,
+        },
+    )
+    base.update(overrides)
+    return base
+
+
+def test_clue_candidate_valid():
+    candidate = ClueCandidate.model_validate(_clue_candidate())
+    assert candidate.answer == "MEDAL"
+    assert candidate.quality.total == 0.8
+
+
 def test_clue_candidate_rejects_answer_in_clue():
     with pytest.raises(ValidationError):
-        ClueCandidate.model_validate(
-            {
-                "candidate_id": "c1",
-                "fact_id": "f1",
-                "source_article_id": "a1",
-                "answer": "MEDAL",
-                "clue": "She won a medal as a teenager",
-                "topic": "sports",
-            }
-        )
+        ClueCandidate.model_validate(_clue_candidate(clue="She won a medal as a teenager"))
+
+
+def test_clue_candidate_rejects_bad_answer_length():
+    with pytest.raises(ValidationError):
+        ClueCandidate.model_validate(_clue_candidate(answer="AB", answer_length=2))
+
+
+def test_clue_candidate_rejects_answer_length_mismatch():
+    with pytest.raises(ValidationError):
+        ClueCandidate.model_validate(_clue_candidate(answer_length=99))
+
+
+def test_clue_candidate_rejects_unknown_style():
+    with pytest.raises(ValidationError):
+        ClueCandidate.model_validate(_clue_candidate(style="cryptic"))
 
 
 def test_crossword_puzzle_rejects_duplicate_word_ids(sample_puzzle_dict):

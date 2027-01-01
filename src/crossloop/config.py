@@ -54,6 +54,16 @@ class Settings(BaseSettings):
     # read or write news/fact data for these dates without explicit override.
     held_out_eval_dates: list[str] = Field(default_factory=list)
 
+    # Clue generation (Phase 3)
+    clue_max_facts_per_day: int = Field(
+        default=50, ge=1, description="Cost cap: facts expanded into clue variants per day"
+    )
+    clue_max_regenerations_per_fact: int = Field(
+        default=1,
+        ge=0,
+        description="Bounded retries when every variant for a fact fails verification",
+    )
+
 
 def get_settings() -> Settings:
     """Load settings fresh from the current environment / .env file."""

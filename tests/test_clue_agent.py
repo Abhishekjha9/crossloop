@@ -1,0 +1,223 @@
+import json
+from datetime import date
+
+from crossloop.creator.clue_agent import ClueGenerationAgent
+from crossloop.creator.clue_generator import ClueGenerator
+from crossloop.creator.clue_validator import ClueValidator
+from crossloop.creator.semantic_verifier import SemanticVerifier
+from crossloop.llm.base import LLMProvider, LLMResponse
+from crossloop.schemas.news import ExtractionStats, FactBank, NewsArticle, NewsFact
+
+NEWS_DATE = date(2024, 1, 1)
+
+
+class ScriptedLLM(LLMProvider):
+    """Returns a scripted reply keyed by a marker found in the prompt."""
+
+    def __init__(self, replies: dict[str, list[str]]):
+        super().__init__(model_name="scripted", api_key="k")
+        self.replies = {k: list(v) for k, v in replies.items()}
+        self.calls: list[str] = []
+
+    async def complete(self, messages, *, json_mode=False):
+        user = messages[-1].content
+        self.calls.append(user[:40])
+        for marker, queue in self.replies.items():
+            if marker in user and queue:
+                return LLMResponse(text=queue.pop(0), model="scripted", latency_seconds=0.05)
+        return LLMResponse(text="[]", model="scripted", latency_seconds=0.05)
+
+
+def _fact(fact_id, answer, topic="sports", confidence=1.0) -> NewsFact:
+    return NewsFact.model_validate(
+        dict(
+            fact_id=fact_id,
+            article_id="a1",
+            topic=topic,
+            statement=f"{answer} happened in the match",
+            answer=answer,
+            original_text=answer.title(),
+            answer_type="event",
+            depth="article",
+            evidence=f"{answer} happened",
+            answer_length=len(answer),
+            confidence=confidence,
+        )
+    )
+
+
+def _article() -> NewsArticle:
+    return NewsArticle.model_validate(
+        dict(
+            article_id="a1",
+            title="Big match headline",
+            url="https://example.com/a1",
+            source_name="Example",
+            published_date=NEWS_DATE,
+            topic="sports",
+            body="CRICKET happened in the match today after a long contest.",
+            full_text_available=True,
+        )
+    )
+
+
+def _passing_verification_reply(styles: list[str]) -> str:
+    return json.dumps(
+        [
+            {
+                "style": s,
+                "factually_grounded": True,
+                "answer_identifiable": True,
+                "clear": True,
+                "natural": True,
+                "depth_correct": True,
+                "notes": "",
+            }
+            for s in styles
+        ]
+    )
+
+
+def _failing_verification_reply(styles: list[str]) -> str:
+    return json.dumps(
+        [
+            {
+                "style": s,
+                "factually_grounded": False,
+                "answer_identifiable": False,
+                "clear": False,
+                "natural": False,
+                "depth_correct": False,
+                "notes": "weak",
+            }
+            for s in styles
+        ]
+    )
+
+
+def _gen_reply() -> str:
+    return json.dumps(
+        [
+            {
+                "style": "direct",
+                "clue": "It happened in the match today",
+                "evidence_used": "CRICKET happened",
+            }
+        ]
+    )
+
+
+async def test_generate_pool_accepts_passing_candidates():
+    gen_llm = ScriptedLLM({"CRICKET": [_gen_reply()]})
+    verify_llm = ScriptedLLM({"direct": [_passing_verification_reply(["direct"])]})
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm),
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE,
+        facts=[_fact("f1", "CRICKET")],
+        alternates=[],
+        rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE)
+    assert len(pool.candidates) == 1
+    assert pool.candidates[0].answer == "CRICKET"
+    assert pool.stats.unique_answers == 1
+
+
+async def test_generate_pool_regenerates_once_when_verification_fails():
+    gen_llm = ScriptedLLM({"CRICKET": [_gen_reply(), _gen_reply()]})
+    verify_llm = ScriptedLLM(
+        {
+            "direct": [
+                _failing_verification_reply(["direct"]),
+                _passing_verification_reply(["direct"]),
+            ]
+        }
+    )
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm),
+        max_regenerations_per_fact=1,
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE,
+        facts=[_fact("f1", "CRICKET")],
+        alternates=[],
+        rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE)
+    assert len(pool.candidates) == 1
+    assert pool.stats.regenerations == 1
+
+
+async def test_generate_pool_gives_up_after_bounded_regeneration():
+    gen_llm = ScriptedLLM({"CRICKET": [_gen_reply(), _gen_reply()]})
+    verify_llm = ScriptedLLM(
+        {
+            "direct": [
+                _failing_verification_reply(["direct"]),
+                _failing_verification_reply(["direct"]),
+            ]
+        }
+    )
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm),
+        max_regenerations_per_fact=1,
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE,
+        facts=[_fact("f1", "CRICKET")],
+        alternates=[],
+        rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE)
+    assert pool.candidates == []
+    assert pool.stats.regenerations == 1
+    assert any(r.reason == "verification_failed" for r in pool.rejections)
+
+
+async def test_generate_pool_records_missing_article():
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(ScriptedLLM({})),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(ScriptedLLM({})),
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE,
+        facts=[_fact("f1", "CRICKET")],
+        alternates=[],
+        rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )
+    pool = await agent.generate_pool(bank, {}, NEWS_DATE)
+    assert pool.candidates == []
+    assert pool.rejections[0].reason == "missing_article"
+
+
+async def test_generate_pool_respects_max_facts():
+    facts = [_fact(f"f{i}", f"ANS{chr(65 + i)}") for i in range(5)]
+    gen_llm = ScriptedLLM({f"ANS{chr(65 + i)}": [] for i in range(5)})
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(ScriptedLLM({})),
+        max_facts=2,
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE,
+        facts=facts,
+        alternates=[],
+        rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE)
+    assert pool.stats.facts_selected == 2

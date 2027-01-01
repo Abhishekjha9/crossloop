@@ -11,6 +11,13 @@ from pathlib import Path
 import typer
 
 from crossloop.config import get_settings
+from crossloop.creator import (
+    ClueGenerationAgent,
+    ClueGenerator,
+    CluePipeline,
+    ClueValidator,
+    SemanticVerifier,
+)
 from crossloop.llm import create_provider, register_default_providers
 from crossloop.news import (
     CategoryAcquirer,
@@ -65,6 +72,26 @@ def _build_pipeline(*, with_llm: bool) -> NewsPipeline:
         extractor = FactExtractor(create_provider(settings))
 
     return NewsPipeline(source=source, store=store, validator=validator, extractor=extractor)
+
+
+def _build_clue_pipeline() -> CluePipeline:
+    settings = get_settings()
+    if not settings.api_key:
+        raise typer.BadParameter(
+            "no LLM API key configured (set CROSSLOOP_API_KEY / .env) -- "
+            "required for generate-clues"
+        )
+    register_default_providers()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    llm = create_provider(settings)
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(llm),
+        max_facts=settings.clue_max_facts_per_day,
+        max_regenerations_per_fact=settings.clue_max_regenerations_per_fact,
+    )
+    return CluePipeline(store=store, agent=agent)
 
 
 def _parse_date(value: str) -> date_type:
@@ -192,6 +219,42 @@ def fact_report(
         raise typer.Exit(code=1)
     report = build_fact_quality_report(bank)
     typer.echo(report.model_dump_json(indent=2))
+
+
+@app.command(name="generate-clues")
+def generate_clues(
+    date: str = typer.Option(..., "--date", help="ISO news date, YYYY-MM-DD"),
+    refresh: bool = typer.Option(False, "--refresh", help="Ignore cache; regenerate the pool"),
+) -> None:
+    """Generate, validate, verify, score and persist the clue-candidate pool for --date."""
+    news_date = _parse_date(date)
+    pipeline = _build_clue_pipeline()
+    try:
+        pool = asyncio.run(pipeline.generate_clues(news_date, refresh=refresh))
+    except RuntimeError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"clues for {news_date}: {pool.stats.model_dump()}")
+
+
+@app.command(name="inspect-clues")
+def inspect_clues(
+    date: str = typer.Option(..., "--date", help="ISO news date, YYYY-MM-DD"),
+) -> None:
+    """Show the cached clue-candidate pool for --date, grouped by answer, read-only."""
+    news_date = _parse_date(date)
+    settings = get_settings()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    pool = store.load_candidate_pool(news_date)
+    if pool is None:
+        typer.echo(f"no clue pool cached for {news_date}; run generate-clues first")
+        raise typer.Exit(code=1)
+
+    typer.echo(f"pool stats: {pool.stats.model_dump()}")
+    for answer, variants in sorted(pool.by_answer().items()):
+        typer.echo(f"  {answer} ({variants[0].topic}, {len(variants)} variant(s)):")
+        for v in variants:
+            typer.echo(f"    [{v.style}] {v.clue}  (quality={v.quality.total:.2f})")
 
 
 if __name__ == "__main__":

@@ -12,10 +12,12 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
+from crossloop.schemas.clue import CandidatePool
 from crossloop.schemas.news import FactBank, NewsAcquisitionResult
 
 _ARTICLES_FILE = "articles.json"
 _FACTS_FILE = "facts.json"
+_CLUES_FILE = "clues.json"
 
 
 class EvalDateAccessError(PermissionError):
@@ -78,3 +80,20 @@ class NewsStore:
         if not path.exists():
             return None
         return FactBank.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def has_candidate_pool(self, news_date: date) -> bool:
+        return (self._dir(news_date) / _CLUES_FILE).exists()
+
+    def save_candidate_pool(self, pool: CandidatePool, *, allow_eval_access: bool = False) -> None:
+        self._guard(pool.news_date, allow_eval_access)
+        path = self._writable_dir(pool.news_date) / _CLUES_FILE
+        path.write_text(pool.model_dump_json(indent=2), encoding="utf-8")
+
+    def load_candidate_pool(
+        self, news_date: date, *, allow_eval_access: bool = False
+    ) -> CandidatePool | None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / _CLUES_FILE
+        if not path.exists():
+            return None
+        return CandidatePool.model_validate_json(path.read_text(encoding="utf-8"))

@@ -264,9 +264,11 @@ uv run crossloop prepare-news --date 2024-01-01           # ingest + extract-fac
 uv run crossloop inspect-news --date 2024-01-01           # read-only cache summary
 uv run crossloop validate-llm --date 2024-01-01           # one real LLM call + validation report
 uv run crossloop fact-report --date 2024-01-01            # fact-quality analysis report
+uv run crossloop generate-clues --date 2024-01-01          # requires an LLM API key
+uv run crossloop inspect-clues --date 2024-01-01           # read-only cache summary
 ```
 
-`ingest`/`extract-facts`/`prepare-news` accept `--refresh` to bypass the cache.
+`ingest`/`extract-facts`/`prepare-news`/`generate-clues` accept `--refresh` to bypass the cache.
 
 ## Installation
 
@@ -384,14 +386,60 @@ Known limitations:
   English function words, not every possible non-answer an LLM might
   propose.
 
-## Readiness for Phase 3
+## Phase 3: Creator Agent & Clue Generation
 
-News acquisition (now topic-diverse and rate-limit-resilient), processing,
-LLM access, fact extraction/grounding (with a filler-word safety net), live
-validation tooling, and date-isolated storage are all real and tested.
-Phase 3 (crossword construction + creator agent) can consume
-`FactBank`/`NewsFact` objects directly via `NewsStore.load_fact_bank(date)`
-and start wiring `CreatorAgent.create_puzzle` and `GridBuilder` without
-further schema churn. Before Phase 3, it would be worth running
-`crossloop validate-llm` with a real API key at least once to confirm live
-LLM behavior matches the mocked-test assumptions.
+`FactBank` -> validated, scored `CandidatePool`, via `crossloop/creator/`:
+
+- `ClueGenerator`: one batched LLM call per fact generates up to 3 style
+  variants (`direct`/`descriptive`/`indirect`); bounded retries on malformed
+  JSON; in-session cache.
+- `ClueValidator`: deterministic checks -- answer format (3-9 A-Z), answer
+  leakage, source-date validity, evidence grounded in the full article, and
+  a depth-label check (a `headline`-depth clue's evidence must actually
+  appear in the headline, not just the body) -- the same principle Phase
+  2's `FactValidator` applies to facts.
+- `SemanticVerifier`: one batched LLM call verifies every variant for a
+  fact against factual grounding, answer identifiability, clarity,
+  naturalness, and depth-correctness; failing facts get one bounded
+  regeneration pass.
+- `quality_scorer`: explainable `QualityScore` (grounding/clarity/
+  specificity/relevance/naturalness + weighted total) -- editorial quality
+  only, deliberately not a persona-specific solve-probability prediction.
+- `familiarity`: deterministic, cost-free heuristic (answer-type prior +
+  vowel ratio + length), not an LLM call.
+- `selection.select_facts_for_generation`: deterministic, cost-capped,
+  topic-balanced fact selection (dedup by answer, round-robin by topic).
+- `ClueGenerationAgent` + `CluePipeline`: orchestration with the same
+  cache-aware, date-isolated pattern as `NewsPipeline`/`NewsStore`
+  (`clues.json` per date, held-out-eval-date guard reused).
+
+```bash
+uv run crossloop generate-clues --date 2024-01-01   # requires an LLM API key
+uv run crossloop inspect-clues --date 2024-01-01    # grouped-by-answer, read-only
+```
+
+## Phase 3 implementation status
+
+Done: full generate -> validate -> verify -> score -> persist pipeline;
+46 new mocked/deterministic tests (generation retries/caching, validation
+rejections, verification parsing/fallback, scoring, bounded regeneration,
+fact selection, cache/date isolation, CLI) plus a real, live end-to-end run
+against Gemini on the reserved dev date -- see Completion Report for exact
+numbers, representative clues, and rejection breakdowns. All prior-phase
+tests, lint, format, and the official sample-puzzle validator remain green.
+
+Known limitations: free-tier Gemini rate limits (429s) caused some live
+facts to fail generation/verification outright even with retries, so the
+observed live pool (67 candidates / 25 unique answers at 30 facts) fell
+short of the 80-150/40+ target -- the architecture is sized to hit that
+range at the default `max_facts=50` with adequate quota; `quality_scorer`'s
+`specificity`/`relevance` heuristics are simple word-overlap/punctuation
+signals, not semantic judgments.
+
+## Readiness for Phase 4
+
+Acquisition, extraction, and clue generation are all real, tested, and
+produced genuine high-quality clues end-to-end. Phase 4 (grid construction)
+can consume `CandidatePool.by_answer()` directly via
+`NewsStore.load_candidate_pool(date)` to start placing answers on a grid,
+without further schema churn.
