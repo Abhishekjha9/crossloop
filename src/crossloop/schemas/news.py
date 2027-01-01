@@ -120,6 +120,14 @@ class AcquisitionStats(BaseModel):
     accepted_headline_only: int = 0
     skipped: int = 0
     by_topic: dict[str, int] = Field(default_factory=dict)
+    targets_by_topic: dict[str, int] = Field(
+        default_factory=dict, description="Per-topic acquisition target, where configured"
+    )
+    coverage_gaps: dict[str, int] = Field(
+        default_factory=dict,
+        description="topic -> shortfall (target - achieved) for topics that fell short; "
+        "never filled by fabricating articles",
+    )
 
 
 class NewsAcquisitionResult(BaseModel):

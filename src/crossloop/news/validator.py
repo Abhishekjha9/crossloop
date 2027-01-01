@@ -15,6 +15,18 @@ from typing import NamedTuple
 
 from crossloop.schemas.news import FactRejection, NewsArticle, NewsFact
 
+# Common English function words: never meaningful crossword answers on their
+# own, regardless of what an LLM (or a crude heuristic) proposes.
+FILLER_WORDS = {
+    "THE", "AND", "FOR", "WHO", "WHAT", "THERE", "FROM", "THIS", "THAT",
+    "WITH", "HAVE", "HAS", "HAD", "WERE", "WAS", "ARE", "NOT", "BUT",
+    "ALSO", "INTO", "OVER", "THEN", "THAN", "WHEN", "WHERE", "WHICH",
+    "WHILE", "THEIR", "THEY", "THEM", "ITS", "HIS", "HER", "OUR", "YOUR",
+    "SOME", "MANY", "MUCH", "MORE", "MOST", "ONLY", "JUST", "EVEN",
+    "ABOUT", "AFTER", "BEFORE", "BEEN", "BEING", "WILL", "WOULD", "COULD",
+    "SHOULD", "EACH", "SUCH", "VERY", "NEW", "ONE", "TWO",
+}  # fmt: skip
+
 
 def _normalize_for_match(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
@@ -44,6 +56,15 @@ class FactValidator:
         rejections: list[FactRejection] = []
 
         for fact in facts:
+            if fact.answer in FILLER_WORDS:
+                rejections.append(
+                    FactRejection(
+                        article_id=fact.article_id,
+                        reason="filler_word",
+                        detail=f"{fact.answer} is a common function word, not a meaningful answer",
+                    )
+                )
+                continue
             article = articles_by_id.get(fact.article_id)
             if article is None:
                 rejections.append(

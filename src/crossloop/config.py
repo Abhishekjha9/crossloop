@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     )
 
     llm_provider: str = Field(default="gemini", description="'gemini' or 'openai_compatible'")
-    model_name: str = Field(default="gemini-2.0-flash")
+    model_name: str = Field(default="gemini-3.1-flash-lite")
     api_key: str = Field(default="")
     api_base_url: str = Field(default="")
 
@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     news_request_timeout_seconds: float = Field(default=15.0)
     news_min_full_text_chars: int = Field(
         default=400, description="Below this, a fetched body counts as headline-only"
+    )
+    news_topic_acquisition_target: int = Field(
+        default=10,
+        ge=8,
+        le=15,
+        description="Target usable articles per primary topic (sports/entertainment/"
+        "current_affairs) per day; never fabricated if unreachable",
     )
 
     # LLM request handling

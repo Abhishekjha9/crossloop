@@ -85,6 +85,14 @@ def test_headline_depth_fact_accepted_when_in_headline():
     assert len(outcome.accepted) == 1
 
 
+def test_rejects_common_filler_word_as_answer():
+    article = _article(body="The match was for the win, and that was clear.")
+    fact = _fact(answer="FOR", original_text="for", evidence="for the win", answer_length=3)
+    outcome = FactValidator().validate([fact], {"a1": article}, NEWS_DATE)
+    assert not outcome.accepted
+    assert outcome.rejections[0].reason == "filler_word"
+
+
 def test_duplicate_answers_become_alternates_not_dropped():
     article = _article()
     strong = _fact(fact_id="a1-0", confidence=0.95)

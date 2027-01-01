@@ -10,13 +10,21 @@ content. Every `NewsArticle` this source returns is built strictly from
 metadata (title, date, body) we actually retrieved from the publisher's own
 page via `trafilatura`.
 
+As of Phase 2.1 this is a **supplementary** source -- `GuardianArchiveProvider`
+is primary for sports/entertainment/current_affairs, since it yields a much
+higher full-text success rate and lets us target per-topic coverage
+directly. Wikipedia still covers breadth/diversity gaps Guardian's 10
+sections don't reach.
+
 Known limitations (document per the assignment):
 - Coverage is editorial, not exhaustive: Wikipedia volunteers choose what
-  makes the page, so minor stories are under-represented.
+  makes the page, so minor stories are under-represented, and the mix is
+  skewed toward "current_affairs"-coded categories (armed conflicts,
+  politics, disasters) on most days -- the reason Guardian is now primary.
 - Many publishers block automated fetches (Cloudflare challenges, 401/403)
   or paywall the body. When that happens we drop the candidate entirely
   rather than inventing a headline from Wikipedia's own paraphrase -- we
-  have observed roughly 60-75% of cited publisher URLs to be fetchable in
+  have observed roughly 40-65% of cited publisher URLs to be fetchable in
   practice; the rest are recorded in `skipped_articles` with a reason.
 - A portal page may not exist for very recent or very old dates; in that
   case this source returns an empty result rather than fabricating one.
@@ -30,19 +38,19 @@ Known limitations (document per the assignment):
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
 from calendar import month_name
 from datetime import date
-from urllib.parse import urlsplit
 
 import httpx
 import trafilatura
 
+from crossloop.news.extraction import build_article_from_extraction
+from crossloop.news.http_retry import get_with_retries
 from crossloop.news.ingestion import NewsIngestor
-from crossloop.news.processing import ArticleProcessor, classify_topic, is_junk_body, validate_body
+from crossloop.news.processing import ArticleProcessor, classify_topic
 from crossloop.schemas.news import (
     AcquisitionStats,
     NewsAcquisitionResult,
@@ -57,7 +65,11 @@ WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
 _HEADING_RE = re.compile(r"^'''(.+?)'''\s*$")
 _BULLET_RE = re.compile(r"^\*+\s*(.*)$")
 _CITATION_RE = re.compile(r"\[(https?://[^\s\]]+)\s*([^\]]*)\]")
-_BLOCKED_TITLES = {"just a moment...", "attention required!", "access denied"}
+
+__all__ = [
+    "WikipediaCurrentEventsSource",
+    "build_article_from_extraction",  # re-exported for test/back-compat use
+]
 
 
 def _portal_page_title(news_date: date) -> str:
@@ -85,74 +97,6 @@ def _parse_wikitext_citations(wikitext: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def _article_id(url: str) -> str:
-    return hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
-
-
-def build_article_from_extraction(
-    *,
-    url: str,
-    topic: str,
-    news_date: date,
-    extracted: dict | None,
-    fallback_source_name: str,
-    min_full_text_chars: int,
-) -> NewsArticle | SkippedArticle:
-    """Pure function: turn trafilatura's extracted metadata into a verdict.
-
-    Kept separate from the network/HTTP layer so it can be unit tested with
-    canned `extracted` dicts and no real fetch.
-    """
-    if not extracted:
-        return SkippedArticle(url=url, reason="no extractable metadata")
-
-    title = (extracted.get("title") or "").strip()
-    if not title or title.lower() in _BLOCKED_TITLES:
-        return SkippedArticle(url=url, reason="blocked or interstitial page")
-
-    text = extracted.get("text") or ""
-    if is_junk_body(text) and is_junk_body(title):
-        return SkippedArticle(url=url, reason="blocked or interstitial page")
-
-    date_str = extracted.get("date")
-    if not date_str:
-        return SkippedArticle(url=url, reason="publication date not verifiable")
-    try:
-        published_date = date.fromisoformat(str(date_str)[:10])
-    except ValueError:
-        return SkippedArticle(url=url, reason="publication date not parseable")
-
-    if published_date != news_date:
-        return SkippedArticle(
-            url=url, reason=f"published_date {published_date} != requested {news_date}"
-        )
-
-    updated_raw = extracted.get("updated_date") or extracted.get("modified")
-    updated_date = None
-    if updated_raw:
-        try:
-            candidate = date.fromisoformat(str(updated_raw)[:10])
-            if candidate != published_date:
-                updated_date = candidate
-        except ValueError:
-            updated_date = None
-
-    source_name = extracted.get("sitename") or fallback_source_name or urlsplit(url).netloc
-    full_text_available = validate_body(text, min_full_text_chars)
-
-    return NewsArticle(
-        article_id=_article_id(url),
-        title=title,
-        url=url,
-        source_name=source_name,
-        published_date=published_date,
-        updated_date=updated_date,
-        topic=topic,
-        body=text if not is_junk_body(text) else "",
-        full_text_available=full_text_available,
-    )
-
-
 class WikipediaCurrentEventsSource(NewsIngestor):
     """Concrete NewsIngestor: Wikipedia Current Events portal as an index,
     publisher pages as the actual source of article content.
@@ -177,7 +121,8 @@ class WikipediaCurrentEventsSource(NewsIngestor):
 
     def _fetch_wikitext(self, news_date: date) -> str | None:
         title = _portal_page_title(news_date)
-        resp = self._client.get(
+        resp = get_with_retries(
+            self._client,
             WIKIPEDIA_API_URL,
             params={"action": "parse", "page": title, "format": "json", "prop": "wikitext"},
         )
@@ -189,7 +134,7 @@ class WikipediaCurrentEventsSource(NewsIngestor):
         return data["parse"]["wikitext"]["*"]
 
     def _fetch_and_extract(self, url: str) -> dict | None:
-        resp = self._client.get(url)
+        resp = get_with_retries(self._client, url)
         resp.raise_for_status()
         raw = trafilatura.extract(
             resp.text,

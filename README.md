@@ -5,9 +5,10 @@ day's news into a 9x9, 8-word crossword; a **player** agent plays it as three
 fixed personas; the creator reads how they played and improves itself for the
 next round, with no manual editing in between.
 
-This repository implements **Phase 1 (Project Foundation and Architecture)**
-and **Phase 2 (News Intelligence)**. Clue generation, grid construction,
-player simulation, and adaptive learning are later phases.
+This repository implements **Phase 1 (Project Foundation and Architecture)**,
+**Phase 2 (News Intelligence)**, and **Phase 2.1 (News Diversity and Live
+Validation)**. Clue generation, grid construction, player simulation, and
+adaptive learning are later phases.
 
 ## Architecture
 
@@ -33,8 +34,11 @@ from creator-side data to what the player is allowed to see.
 ```
 src/crossloop/
   schemas/       Pydantic v2 models: news, clues, puzzle, persona, play, learning
-  news/          Ingestion (WikipediaCurrentEventsSource), processing, fact
-                 extraction, grounding/validation, pipeline orchestration
+  news/          Ingestion (GuardianArchiveProvider primary,
+                 WikipediaCurrentEventsSource supplementary, CategoryAcquirer
+                 for per-topic targets), processing, fact extraction,
+                 grounding/validation, live validation, fact-quality
+                 reporting, pipeline orchestration
   creator/       Creator agent interface (CreatorAgent)
   player/        Player agent interface (PlayerAgent)
   construction/  Grid-building interface (GridBuilder)
@@ -171,16 +175,98 @@ passes that flag, so held-out evaluation dates are unreachable by accident.
 re-fetching/re-extracting (no wasted API credits, no dataset drift) unless
 `--refresh` is passed.
 
+## Phase 2.1: News Diversity and Live Validation
+
+Phase 2's only source (Wikipedia Current Events) turned out heavily skewed
+toward `current_affairs` (20 current_affairs vs. 1 sports, 1 entertainment
+across 3 live dates) because that's what Wikipedia's volunteer editors log
+most. Phase 2.1 fixes this with a primary provider built for per-topic
+coverage, plus category-aware acquisition on top of it.
+
+### Primary provider: The Guardian's dated category archives
+
+`GuardianArchiveProvider` (`crossloop/news/guardian_source.py`) fetches
+`https://www.theguardian.com/{section}/{year}/{month}/{day}/all` for 10
+sections (Sport, Football, Film, Music, Culture, TV and Radio, Politics,
+Business, Technology, World), parses the archive page for that day's article
+links, and runs each through the *same* shared extraction pipeline as
+Wikipedia (`crossloop/news/extraction.py`, factored out in this phase so both
+providers share one code path instead of duplicating grounding logic).
+
+One empirically-important detail: the Guardian's archive URL needs a
+**lowercase 3-letter month abbreviation** (`jan`, `feb`, ...) and a
+**zero-padded day** — `.../2024/01/01/all` 404s, `.../2024/jan/01/all` is the
+real page. We use a fixed, locale-independent month-abbreviation table
+rather than `strftime`, so this never depends on the host's locale.
+
+Why Guardian over Wikipedia as primary: in live testing, Guardian gave a
+**98.5% full-text success rate** (67/68 articles) versus ~40-65% through
+Wikipedia's mixed-publisher citations, because it doesn't bot-block or
+paywall ordinary fetches the way most cited publishers do. Wikipedia remains
+supplementary for breadth. Single-publisher bias (one editorial voice) is a
+real trade-off, mitigated by keeping Wikipedia as an independent second
+source rather than the only one.
+
+### Category-aware acquisition (`crossloop/news/acquisition.py`)
+
+`CategoryAcquirer` targets `Settings.news_topic_acquisition_target`
+(8-15, default 10) usable articles per primary topic per day:
+1. Pull from Guardian's topic-mapped sections first, stopping as soon as a
+   topic's target is met (never over-fetching once coverage is sufficient).
+2. If Guardian alone falls short, fetch Wikipedia **once** and pull only the
+   additional articles needed for that topic.
+3. If still short after both sources, the shortfall is recorded explicitly
+   in `AcquisitionStats.coverage_gaps` — never filled by fabricating
+   articles.
+4. A final cross-provider dedup pass (`ArticleProcessor.dedupe`) catches the
+   same story cited by both Guardian and Wikipedia.
+
+Live result for 2024-01-01 at `target_per_topic=10`: exactly 10/10/10
+achieved, **zero coverage gaps**, Wikipedia never even needed — see the
+Completion Report for the full numbers.
+
+### Filler-word rejection
+
+Fact-quality testing surfaced that without an explicit check, nothing stops
+a weak extractor (or a non-compliant LLM) from proposing function words
+("FOR", "WHO", "THE") as answers just because they're grammatically
+well-formed and present in the text. `FactValidator` now rejects any answer
+in a curated `FILLER_WORDS` set (reason `filler_word`) as a structural
+safety net, independent of how well the configured LLM follows the "no
+filler words" instruction in the prompt.
+
+### Live LLM validation (`crossloop/news/live_validation.py`)
+
+`run_live_validation` executes one real `extract_facts` call (cache
+bypassed) against whatever LLM provider is configured, and reports:
+structured-response compliance, answer normalization, accepted/rejected
+counts, topic/depth diversity, latency, and token usage. **If no API key is
+configured it returns `blocked=True` with an explicit reason — it never
+claims success it didn't observe.** In this development environment, no
+Gemini/Groq/OpenAI API key was available, so `crossloop validate-llm`
+genuinely reports the blocker (verified both via a unit test and a live
+smoke test against a real pipeline) rather than fabricating results — see
+the Completion Report.
+
+### Fact quality report (`crossloop/news/fact_report.py`)
+
+`build_fact_quality_report` turns a cached `FactBank` into: accepted facts
+per topic, headline-vs-article depth distribution, duplicate-answer rate
+(alternates are preserved, not discarded), rejection rate and reasons,
+answer-length distribution, and up to 5 example facts per primary topic.
+
 ## CLI
 
 ```bash
-uv run crossloop ingest --date 2024-01-01
-uv run crossloop extract-facts --date 2024-01-01   # requires an LLM API key
-uv run crossloop prepare-news --date 2024-01-01    # ingest + extract-facts
-uv run crossloop inspect-news --date 2024-01-01    # read-only cache summary
+uv run crossloop ingest --date 2024-01-01                # Guardian + Wikipedia, category-aware
+uv run crossloop extract-facts --date 2024-01-01          # requires an LLM API key
+uv run crossloop prepare-news --date 2024-01-01           # ingest + extract-facts
+uv run crossloop inspect-news --date 2024-01-01           # read-only cache summary
+uv run crossloop validate-llm --date 2024-01-01           # one real LLM call + validation report
+uv run crossloop fact-report --date 2024-01-01            # fact-quality analysis report
 ```
 
-All four accept `--refresh` to bypass the cache.
+`ingest`/`extract-facts`/`prepare-news` accept `--refresh` to bypass the cache.
 
 ## Installation
 
@@ -202,7 +288,8 @@ uv run pytest                 # mocked, deterministic, no paid API calls
 uv run ruff check .
 uv run ruff format --check .
 
-# Optional: one real, free, ingestion-only smoke test (no LLM key required)
+# Optional: real, free, ingestion-only smoke tests (no LLM key required);
+# also verifies the live LLM-validation blocker path against a real pipeline
 CROSSLOOP_LIVE_SMOKE=1 uv run pytest tests/test_live_smoke.py -v -m live
 ```
 
@@ -257,10 +344,54 @@ Known limitations:
   which we do not and will not attempt to bypass (no paywall/anti-bot
   evasion), so daily article/topic yield will vary.
 
+## Phase 2.1 implementation status
+
+Done:
+
+- `GuardianArchiveProvider`: dated category archives across all 10
+  assignment-specified sections, shared extraction pipeline, graceful
+  404/rate-limit/publisher-restriction handling
+- `CategoryAcquirer`: configurable per-topic targets (8-15/day), Guardian
+  primary + Wikipedia supplementary, explicit coverage-gap recording,
+  cross-provider dedup, no fabrication
+- `FILLER_WORDS` rejection in `FactValidator` — a structural safety net
+  independent of LLM prompt compliance
+- `run_live_validation` + `crossloop validate-llm`: runs one real
+  `extract_facts` call and honestly reports a blocker when no API key is
+  configured (true in this environment)
+- `build_fact_quality_report` + `crossloop fact-report`
+- 19 new mocked/deterministic tests (archive URL generation, archive-page
+  article extraction, multi-provider dedup, category-aware acquisition,
+  rate-limit recovery, insufficient-coverage handling, live-validation
+  blocker/diversity reporting) plus 4 live smoke tests against real Guardian
+  + Wikipedia data and a real (key-less) pipeline — see Completion Report
+- All 77 Phase 1/2 tests, lint, format, and official sample-puzzle
+  validation still green (96 total tests passed, 4 gated live tests)
+
+Known limitations:
+
+- Live LLM fact extraction (Gemini/Groq) was **not** run end-to-end in this
+  environment — no API key available. `validate-llm` and the mocked test
+  suite cover the code path; run `validate-llm` yourself with a real
+  `CROSSLOOP_API_KEY` to get genuine structured-response/grounding/latency
+  numbers.
+- Guardian is UK-edition news; per-topic coverage reflects its editorial
+  choices, not a neutral global sample.
+- Coverage-gap accounting happens before the final cross-provider dedup
+  pass, so on the rare day Guardian and Wikipedia cite the exact same story,
+  a topic could end up 1 article short of its recorded target after dedup.
+- `FILLER_WORDS` is a curated list, not exhaustive — it catches common
+  English function words, not every possible non-answer an LLM might
+  propose.
+
 ## Readiness for Phase 3
 
-News acquisition, processing, LLM access, fact extraction/grounding, and
-date-isolated storage are all real and tested. Phase 3 (crossword
-construction + creator agent) can consume `FactBank`/`NewsFact` objects
-directly via `NewsStore.load_fact_bank(date)` and start wiring
-`CreatorAgent.create_puzzle` and `GridBuilder` without further schema churn.
+News acquisition (now topic-diverse and rate-limit-resilient), processing,
+LLM access, fact extraction/grounding (with a filler-word safety net), live
+validation tooling, and date-isolated storage are all real and tested.
+Phase 3 (crossword construction + creator agent) can consume
+`FactBank`/`NewsFact` objects directly via `NewsStore.load_fact_bank(date)`
+and start wiring `CreatorAgent.create_puzzle` and `GridBuilder` without
+further schema churn. Before Phase 3, it would be worth running
+`crossloop validate-llm` with a real API key at least once to confirm live
+LLM behavior matches the mocked-test assumptions.

@@ -13,10 +13,14 @@ import typer
 from crossloop.config import get_settings
 from crossloop.llm import create_provider, register_default_providers
 from crossloop.news import (
+    CategoryAcquirer,
     FactExtractor,
     FactValidator,
+    GuardianArchiveProvider,
     NewsPipeline,
     WikipediaCurrentEventsSource,
+    build_fact_quality_report,
+    run_live_validation,
 )
 from crossloop.storage import NewsStore
 from crossloop.vendor.check_puzzle import check
@@ -32,10 +36,20 @@ logger = logging.getLogger("crossloop")
 
 def _build_pipeline(*, with_llm: bool) -> NewsPipeline:
     settings = get_settings()
-    source = WikipediaCurrentEventsSource(
+    guardian = GuardianArchiveProvider(
         user_agent=settings.news_user_agent,
         request_timeout_seconds=settings.news_request_timeout_seconds,
         min_full_text_chars=settings.news_min_full_text_chars,
+    )
+    wikipedia = WikipediaCurrentEventsSource(
+        user_agent=settings.news_user_agent,
+        request_timeout_seconds=settings.news_request_timeout_seconds,
+        min_full_text_chars=settings.news_min_full_text_chars,
+    )
+    source = CategoryAcquirer(
+        guardian=guardian,
+        wikipedia=wikipedia,
+        target_per_topic=settings.news_topic_acquisition_target,
     )
     store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
     validator = FactValidator()
@@ -145,6 +159,39 @@ def inspect_news(date: str = typer.Option(..., "--date", help="ISO news date, YY
         typer.echo(f"facts: {bank.stats.model_dump()}")
         for f in bank.facts:
             typer.echo(f"  [{f.topic}/{f.depth}] {f.answer} <- {f.statement}")
+
+
+@app.command(name="validate-llm")
+def validate_llm(
+    date: str = typer.Option(..., "--date", help="ISO reserved development date, YYYY-MM-DD"),
+) -> None:
+    """Run one real, live fact-extraction call and report what was observed.
+
+    Reports a blocker (no fabricated success) if no API key is configured.
+    """
+    news_date = _parse_date(date)
+    settings = get_settings()
+    pipeline = _build_pipeline(with_llm=bool(settings.api_key))
+    report = asyncio.run(run_live_validation(pipeline, settings, news_date))
+    typer.echo(report.model_dump_json(indent=2))
+    if report.blocked:
+        raise typer.Exit(code=1)
+
+
+@app.command(name="fact-report")
+def fact_report(
+    date: str = typer.Option(..., "--date", help="ISO news date, YYYY-MM-DD"),
+) -> None:
+    """Print a fact-quality analysis report for a cached fact bank."""
+    news_date = _parse_date(date)
+    settings = get_settings()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    bank = store.load_fact_bank(news_date)
+    if bank is None:
+        typer.echo(f"no fact bank cached for {news_date}; run extract-facts first")
+        raise typer.Exit(code=1)
+    report = build_fact_quality_report(bank)
+    typer.echo(report.model_dump_json(indent=2))
 
 
 if __name__ == "__main__":
