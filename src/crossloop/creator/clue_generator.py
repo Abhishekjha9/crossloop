@@ -32,8 +32,20 @@ class GenerationOutcome(NamedTuple):
     error: str | None
 
 
-def source_text_for(fact: NewsFact, article: NewsArticle) -> str:
-    return article.title if fact.depth == "headline" else f"{article.title}\n{article.body}"
+def source_text_for(fact: NewsFact, article: NewsArticle, max_chars: int | None = None) -> str:
+    """Permitted source text for `fact`.
+
+    `max_chars` caps only the *body* portion (token-cost control for LLM
+    prompts) -- callers that validate or score against the real article
+    (e.g. grounding checks) must omit it so truncation never hides evidence
+    that genuinely exists in the full text.
+    """
+    if fact.depth == "headline":
+        return article.title
+    body = article.body
+    if max_chars is not None and len(body) > max_chars:
+        body = body[:max_chars]
+    return f"{article.title}\n{body}"
 
 
 def _parse_candidates(text: str) -> list[RawClue]:
@@ -61,9 +73,12 @@ def _parse_candidates(text: str) -> list[RawClue]:
 class ClueGenerator:
     """Generates up to 3 clue-style variants for one fact, via one LLM call."""
 
-    def __init__(self, llm: LLMProvider, max_parse_retries: int = 2) -> None:
+    def __init__(
+        self, llm: LLMProvider, max_parse_retries: int = 2, max_source_chars: int | None = 3000
+    ) -> None:
         self.llm = llm
         self.max_parse_retries = max_parse_retries
+        self.max_source_chars = max_source_chars
         self.prompt_version = GENERATION_PROMPT_VERSION
         self._cache: dict[str, GenerationOutcome] = {}
 
@@ -71,7 +86,7 @@ class ClueGenerator:
         if fact.fact_id in self._cache:
             return self._cache[fact.fact_id]
 
-        source_text = source_text_for(fact, article)
+        source_text = source_text_for(fact, article, max_chars=self.max_source_chars)
         messages = build_generation_messages(fact, source_text)
 
         last_response: LLMResponse | None = None

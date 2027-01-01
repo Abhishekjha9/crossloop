@@ -7,6 +7,8 @@ are selected via dependency injection (`crossloop.llm.factory`) based on
 
 from __future__ import annotations
 
+import asyncio
+import time
 from abc import ABC, abstractmethod
 
 from pydantic import BaseModel, Field
@@ -60,6 +62,7 @@ class LLMProvider(ABC):
         timeout_seconds: float = 30.0,
         max_retries: int = 3,
         retry_base_delay_seconds: float = 1.0,
+        min_request_interval_seconds: float = 0.0,
     ) -> None:
         self.model_name = model_name
         self.api_key = api_key
@@ -67,6 +70,18 @@ class LLMProvider(ABC):
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
         self.retry_base_delay_seconds = retry_base_delay_seconds
+        self.min_request_interval_seconds = min_request_interval_seconds
+        self._last_request_monotonic: float = 0.0
+
+    async def _throttle(self) -> None:
+        """Proactively space out requests, independent of post-hoc 429 retries."""
+        if self.min_request_interval_seconds <= 0:
+            return
+        elapsed = time.monotonic() - self._last_request_monotonic
+        remaining = self.min_request_interval_seconds - elapsed
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        self._last_request_monotonic = time.monotonic()
 
     @abstractmethod
     async def complete(self, messages: list[LLMMessage], *, json_mode: bool = False) -> LLMResponse:

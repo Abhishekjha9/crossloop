@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=30.0)
     llm_max_retries: int = Field(default=3)
     llm_retry_base_delay_seconds: float = Field(default=1.0)
+    llm_min_request_interval_seconds: float = Field(
+        default=1.0,
+        ge=0.0,
+        description="Minimum spacing between outgoing LLM requests, to avoid "
+        "free-tier rate limits proactively rather than only retrying after a 429",
+    )
 
     # Dates held out for final evaluation: training/Phase-2-3 code must never
     # read or write news/fact data for these dates without explicit override.
@@ -62,6 +68,12 @@ class Settings(BaseSettings):
         default=1,
         ge=0,
         description="Bounded retries when every variant for a fact fails verification",
+    )
+    clue_prompt_max_source_chars: int = Field(
+        default=3000,
+        ge=0,
+        description="Caps article body chars sent in clue generation/verification prompts "
+        "(token-cost control); validation/scoring always use the full article text",
     )
 
 

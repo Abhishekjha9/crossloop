@@ -31,4 +31,5 @@ def create_provider(settings: Settings) -> LLMProvider:
         timeout_seconds=settings.llm_timeout_seconds,
         max_retries=settings.llm_max_retries,
         retry_base_delay_seconds=settings.llm_retry_base_delay_seconds,
+        min_request_interval_seconds=settings.llm_min_request_interval_seconds,
     )

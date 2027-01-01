@@ -73,9 +73,12 @@ def _parse_results(text: str, expected_styles: list[str]) -> dict[str, Verificat
 
 
 class SemanticVerifier:
-    def __init__(self, llm: LLMProvider, max_parse_retries: int = 1) -> None:
+    def __init__(
+        self, llm: LLMProvider, max_parse_retries: int = 1, max_source_chars: int | None = 3000
+    ) -> None:
         self.llm = llm
         self.max_parse_retries = max_parse_retries
+        self.max_source_chars = max_source_chars
         self.prompt_version = VERIFICATION_PROMPT_VERSION
 
     async def verify_batch(self, candidates: list[StagedCandidate]) -> VerificationOutcome:
@@ -84,7 +87,7 @@ class SemanticVerifier:
 
         fact = candidates[0].fact
         article = candidates[0].article
-        source_text = source_text_for(fact, article)
+        source_text = source_text_for(fact, article, max_chars=self.max_source_chars)
         styles = [c.style for c in candidates]
         payload = [{"style": c.style, "clue": c.clue} for c in candidates]
         messages = build_verification_messages(fact, payload, source_text)

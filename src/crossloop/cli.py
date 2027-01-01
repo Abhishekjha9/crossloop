@@ -85,9 +85,9 @@ def _build_clue_pipeline() -> CluePipeline:
     store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
     llm = create_provider(settings)
     agent = ClueGenerationAgent(
-        generator=ClueGenerator(llm),
+        generator=ClueGenerator(llm, max_source_chars=settings.clue_prompt_max_source_chars),
         validator=ClueValidator(),
-        verifier=SemanticVerifier(llm),
+        verifier=SemanticVerifier(llm, max_source_chars=settings.clue_prompt_max_source_chars),
         max_facts=settings.clue_max_facts_per_day,
         max_regenerations_per_fact=settings.clue_max_regenerations_per_fact,
     )

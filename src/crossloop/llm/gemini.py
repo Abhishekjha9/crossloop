@@ -41,6 +41,7 @@ class GeminiProvider(LLMProvider):
         return body
 
     async def complete(self, messages: list[LLMMessage], *, json_mode: bool = False) -> LLMResponse:
+        await self._throttle()
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
             response, latency, attempts = await post_with_retries(
                 client,
