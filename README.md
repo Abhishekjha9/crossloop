@@ -268,9 +268,12 @@ uv run crossloop generate-clues --date 2024-01-01          # requires an LLM API
 uv run crossloop inspect-clues --date 2024-01-01           # read-only cache summary
 uv run crossloop generate-puzzle --date 2024-01-01 --seed 42   # no LLM calls
 uv run crossloop inspect-puzzle --date 2024-01-01          # read-only cache summary
+uv run crossloop play --puzzle <path> --persona sports_fan # single persona
+uv run crossloop simulate --puzzle <path> --output <path>  # all 3 personas, exports official JSON
 ```
 
-`ingest`/`extract-facts`/`prepare-news`/`generate-clues`/`generate-puzzle` accept `--refresh` to bypass the cache.
+`ingest`/`extract-facts`/`prepare-news`/`generate-clues`/`generate-puzzle`/`play`/`simulate`
+accept `--refresh` to bypass the cache.
 
 ## Installation
 
@@ -502,11 +505,79 @@ constructs in well under a second across 10/10 seeds; `compactness`
 scoring can reward sparse, spread-out layouts since it only penalizes
 bounding-box area, not empty space within it.
 
-## Readiness for Phase 5
+## Phase 5: Player Agent and Game Referee
 
-Acquisition, extraction, clue generation, and grid construction are all
-real, tested, and produce genuine, official-checker-compatible draft
-puzzles end-to-end. Phase 5 (player simulation) can consume
-`NewsStore.load_puzzle_draft(date)` and `PublicPuzzle.from_puzzle(...)`
-directly to start generating real per-persona gameplay, without further
-schema churn.
+Fixed, memoryless LLM player + referee, via `crossloop/player/` and
+`crossloop/evaluation/referee.py`:
+
+- `context.build_persona_news_view`: exact knowledge isolation -- full
+  articles only on a persona's own topics, headlines elsewhere. Documented
+  deterministic chunking: full articles are truncated to a fixed per-
+  article character budget in ingestion order; once the cumulative
+  full-article budget is spent, further same-topic articles degrade to
+  headline-only rather than being fabricated or dropped.
+- `GameReferee` (stateless `Evaluator`) + `RefereeSession` (stateful,
+  one per persona/puzzle playthrough): validates guesses without revealing
+  answers, tracks consecutive misses, resets the streak on a correct
+  guess, enforces each persona's exact give-up threshold, computes unique
+  words solved, and raises `GameOverError`/`DuplicateAttemptError` if the
+  player tries to act after termination or re-attempt a word.
+- `CrosswordPlayerAgent`: one structured LLM turn per clue (clue ID,
+  answer-or-empty, confidence), one committed attempt per word. A provider
+  error gets a bounded same-turn retry; if every retry fails it raises
+  `PlayerExecutionError` -- never recorded as a miss. A response that keeps
+  failing to parse (not a provider error) falls back to an empty guess,
+  deterministically. Same model/prompt/rules every call; state resets by
+  constructing a fresh `RefereeSession` per persona/puzzle, never by
+  mutating the agent.
+- `GameSimulationPipeline`: per-persona play caching keyed by persona,
+  a hash of the news snapshot, a hash of the `PublicPuzzle`, model name,
+  and prompt version -- any change is a cache miss, not just a changed
+  filename. Assembles the official `plays` list and writes
+  `puzzle_final.json` (date-isolated, same held-out-eval guard).
+
+`AttemptTelemetry`/`PlayTelemetry` (confidence, latency, tokens, known-
+letters pattern, miss-streak trace) are a separate schema from
+`PlayResult`/`CrosswordPuzzle.to_official_dict()` -- telemetry never
+crosses into the submission JSON.
+
+```bash
+uv run crossloop play --puzzle path/to/puzzle.json --persona sports_fan
+uv run crossloop simulate --puzzle path/to/puzzle.json --output output/final.json
+```
+
+`--puzzle` accepts either a `puzzle_draft.json` (Phase 4's `ConstructionResult`
+shape) or a plain official-dict-shaped puzzle JSON.
+
+## Phase 5 implementation status
+
+Done: persona-isolated context, referee, LLM player, cache-aware
+simulation pipeline, CLI. 42 new deterministic tests (knowledge isolation,
+correct/incorrect/empty guesses, crossing-letter propagation, exact
+give-up thresholds per persona, miss-streak reset, no-gameplay-after-
+termination, answer-leakage prevention, cache-key sensitivity, state reset
+between personas, provider-failure handling, official JSON validation)
+plus a real, live end-to-end simulation against Gemini on the reserved dev
+date (`2024-01-01`) -- see Completion Report for exact scores, a
+representative near-miss, token usage, and official-checker output. All
+prior-phase tests, lint, format, and the official sample-puzzle validator
+remain green.
+
+Known limitations: evidence of "intelligent" clue selection is only as
+good as the configured model's own reasoning -- there is no separate
+heuristic second-guessing its choice; the malformed-response fallback
+(empty guess on the first remaining clue) is a deliberate simplification,
+not an attempt to re-prompt with different phrasing; per-turn prompts
+re-send the full remaining-clues list and persona news context every turn
+(no incremental/delta context), which is simple and cache-friendly per
+playthrough but not token-minimal for late-game turns.
+
+## Readiness for Phase 6
+
+Acquisition, extraction, clue generation, grid construction, and now real
+player simulation with a referee are all implemented, tested, and produce
+genuine, official-checker-compatible final puzzles end-to-end. Phase 6
+(adaptive learning) can consume `PlayTelemetry`/`PlayResult` history per
+date via `NewsStore` and the pluggable `PuzzleScorer` interface
+(`crossloop/construction/scoring.py`) to add a learned, persona-specific
+solve-probability component -- without changing any upstream schema.

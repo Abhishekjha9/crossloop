@@ -14,12 +14,15 @@ from pathlib import Path
 
 from crossloop.schemas.clue import CandidatePool
 from crossloop.schemas.construction import ConstructionResult
+from crossloop.schemas.gameplay import PlayCacheEntry
 from crossloop.schemas.news import FactBank, NewsAcquisitionResult
+from crossloop.schemas.puzzle import CrosswordPuzzle
 
 _ARTICLES_FILE = "articles.json"
 _FACTS_FILE = "facts.json"
 _CLUES_FILE = "clues.json"
 _PUZZLE_DRAFT_FILE = "puzzle_draft.json"
+_PUZZLE_FINAL_FILE = "puzzle_final.json"
 
 
 class EvalDateAccessError(PermissionError):
@@ -118,3 +121,46 @@ class NewsStore:
         if not path.exists():
             return None
         return ConstructionResult.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def _play_cache_file(self, persona: str) -> str:
+        return f"play_{persona}.json"
+
+    def load_play_cache(
+        self, news_date: date, persona: str, *, allow_eval_access: bool = False
+    ) -> PlayCacheEntry | None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / self._play_cache_file(persona)
+        if not path.exists():
+            return None
+        return PlayCacheEntry.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def save_play_cache(
+        self,
+        news_date: date,
+        persona: str,
+        entry: PlayCacheEntry,
+        *,
+        allow_eval_access: bool = False,
+    ) -> None:
+        self._guard(news_date, allow_eval_access)
+        path = self._writable_dir(news_date) / self._play_cache_file(persona)
+        path.write_text(entry.model_dump_json(indent=2), encoding="utf-8")
+
+    def has_final_puzzle(self, news_date: date) -> bool:
+        return (self._dir(news_date) / _PUZZLE_FINAL_FILE).exists()
+
+    def save_final_puzzle(
+        self, puzzle: CrosswordPuzzle, *, allow_eval_access: bool = False
+    ) -> None:
+        self._guard(puzzle.news_date, allow_eval_access)
+        path = self._writable_dir(puzzle.news_date) / _PUZZLE_FINAL_FILE
+        path.write_text(puzzle.model_dump_json(indent=2), encoding="utf-8")
+
+    def load_final_puzzle(
+        self, news_date: date, *, allow_eval_access: bool = False
+    ) -> CrosswordPuzzle | None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / _PUZZLE_FINAL_FILE
+        if not path.exists():
+            return None
+        return CrosswordPuzzle.model_validate_json(path.read_text(encoding="utf-8"))

@@ -31,6 +31,11 @@ from crossloop.news import (
     build_fact_quality_report,
     run_live_validation,
 )
+from crossloop.player import CrosswordPlayerAgent, GameSimulationPipeline, PlayerExecutionError
+from crossloop.player.prompts import PROMPT_VERSION as PLAYER_PROMPT_VERSION
+from crossloop.schemas.construction import ConstructionResult
+from crossloop.schemas.persona import PERSONAS
+from crossloop.schemas.puzzle import CrosswordPuzzle
 from crossloop.storage import NewsStore
 from crossloop.vendor.check_puzzle import check
 
@@ -115,6 +120,42 @@ def _parse_date(value: str) -> date_type:
         return date_type.fromisoformat(value)
     except ValueError as exc:
         raise typer.BadParameter(f"{value!r} is not a valid ISO date (YYYY-MM-DD)") from exc
+
+
+def _load_puzzle_from_path(path: Path) -> CrosswordPuzzle:
+    """Accepts either a `puzzle_draft.json` (ConstructionResult) or a plain
+    official-dict-shaped puzzle JSON (e.g. an exported/sample puzzle).
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if {"puzzle", "stats", "failure"} & set(data):
+        result = ConstructionResult.model_validate(data)
+        if result.puzzle is None:
+            raise typer.BadParameter(f"{path} has no constructed puzzle (construction failed)")
+        return result.puzzle
+    return CrosswordPuzzle.model_validate(data)
+
+
+def _build_player_pipeline() -> GameSimulationPipeline:
+    settings = get_settings()
+    if not settings.api_key:
+        raise typer.BadParameter(
+            "no LLM API key configured (set CROSSLOOP_API_KEY / .env) -- required for play/simulate"
+        )
+    register_default_providers()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    llm = create_provider(settings)
+    player = CrosswordPlayerAgent(
+        llm,
+        max_response_retries=settings.player_max_response_retries,
+        context_max_chars_per_article=settings.player_context_max_chars_per_article,
+        context_max_total_full_chars=settings.player_context_max_total_full_chars,
+    )
+    return GameSimulationPipeline(
+        store=store,
+        player=player,
+        model_name=settings.model_name,
+        prompt_version=PLAYER_PROMPT_VERSION,
+    )
 
 
 @app.callback()
@@ -324,6 +365,91 @@ def inspect_puzzle(
         typer.echo(f"  {row}")
     for w in puzzle.words:
         typer.echo(f"  {w.id:<4} {w.direction:<7} {w.answer:<9} [{w.topic}] {w.clue}")
+
+
+@app.command()
+def play(
+    puzzle: Path = typer.Option(  # noqa: B008
+        ..., "--puzzle", exists=True, readable=True, help="Path to a puzzle JSON"
+    ),
+    persona: str = typer.Option(..., "--persona", help=f"One of: {', '.join(PERSONAS)}"),
+    refresh: bool = typer.Option(False, "--refresh", help="Ignore cache; replay this persona"),
+) -> None:
+    """Play one persona against --puzzle, reading the same-day cached news."""
+    if persona not in PERSONAS:
+        raise typer.BadParameter(f"{persona!r} must be one of: {', '.join(PERSONAS)}")
+    crossword = _load_puzzle_from_path(puzzle)
+    settings = get_settings()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    acquisition = store.load_acquisition(crossword.news_date)
+    if acquisition is None:
+        typer.echo(f"no ingested articles cached for {crossword.news_date}; run ingest first")
+        raise typer.Exit(code=1)
+
+    pipeline = _build_player_pipeline()
+    try:
+        session = asyncio.run(
+            pipeline.play_persona(crossword, persona, acquisition.articles, refresh=refresh)
+        )
+    except PlayerExecutionError as exc:
+        typer.echo(f"player execution failed: {exc}")
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(session.result.model_dump_json(indent=2))
+    typer.echo(
+        f"telemetry: llm_requests={session.telemetry.llm_requests} "
+        f"total_tokens={session.telemetry.total_tokens} "
+        f"latency={session.telemetry.total_latency_seconds:.2f}s"
+    )
+
+
+@app.command()
+def simulate(
+    puzzle: Path = typer.Option(  # noqa: B008
+        ..., "--puzzle", exists=True, readable=True, help="Path to a puzzle JSON"
+    ),
+    output: Path | None = typer.Option(  # noqa: B008
+        None, "--output", help="Where to write the official JSON (default: CROSSLOOP_OUTPUT_DIR)"
+    ),
+    refresh: bool = typer.Option(False, "--refresh", help="Ignore cache; replay all personas"),
+) -> None:
+    """Play all three personas independently and export the official puzzle JSON."""
+    crossword = _load_puzzle_from_path(puzzle)
+    settings = get_settings()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    acquisition = store.load_acquisition(crossword.news_date)
+    if acquisition is None:
+        typer.echo(f"no ingested articles cached for {crossword.news_date}; run ingest first")
+        raise typer.Exit(code=1)
+
+    pipeline = _build_player_pipeline()
+    try:
+        simulation = asyncio.run(
+            pipeline.simulate_all(crossword, acquisition.articles, refresh=refresh)
+        )
+    except PlayerExecutionError as exc:
+        typer.echo(f"player execution failed: {exc}")
+        raise typer.Exit(code=1) from exc
+
+    final_puzzle = crossword.model_copy(update={"plays": simulation.plays})
+    official = final_puzzle.to_official_dict()
+    errors = check(official)
+
+    out_path = output or (settings.output_dir / f"{crossword.puzzle_id}.json")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(official, indent=2), encoding="utf-8")
+
+    for play_result in simulation.plays:
+        typer.echo(
+            f"{play_result.persona}: "
+            f"words_solved={play_result.words_solved} gave_up={play_result.gave_up}"
+        )
+    typer.echo(f"wrote {out_path}")
+    typer.echo(f"official checker: {'PASS' if not errors else 'FAIL'}")
+    for message in errors:
+        typer.echo(f"  - {message}")
+    if errors:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

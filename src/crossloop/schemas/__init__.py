@@ -11,6 +11,13 @@ from crossloop.schemas.construction import (
     ConstructionStats,
     LayoutScore,
 )
+from crossloop.schemas.gameplay import (
+    AttemptTelemetry,
+    PlayCacheEntry,
+    PlayCacheKey,
+    PlayTelemetry,
+    SimulationResult,
+)
 from crossloop.schemas.learning import LearningState, RoundResult
 from crossloop.schemas.news import (
     AcquisitionStats,
@@ -34,6 +41,7 @@ from crossloop.schemas.puzzle import (
 
 __all__ = [
     "AcquisitionStats",
+    "AttemptTelemetry",
     "CandidatePool",
     "ClueCandidate",
     "ClueRejection",
@@ -54,11 +62,15 @@ __all__ = [
     "NewsSource",
     "PERSONAS",
     "PersonaConfig",
-    "PlayerAttempt",
+    "PlayCacheEntry",
+    "PlayCacheKey",
     "PlayResult",
+    "PlayTelemetry",
+    "PlayerAttempt",
     "PublicClue",
     "PublicPuzzle",
     "QualityScore",
     "RoundResult",
+    "SimulationResult",
     "SkippedArticle",
 ]

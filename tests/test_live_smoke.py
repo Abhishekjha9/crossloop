@@ -32,7 +32,10 @@ from crossloop.news.live_validation import run_live_validation
 from crossloop.news.pipeline import NewsPipeline
 from crossloop.news.validator import FactValidator
 from crossloop.news.wikipedia_source import WikipediaCurrentEventsSource
+from crossloop.player.crossword_player import CrosswordPlayerAgent
+from crossloop.player.simulation import GameSimulationPipeline
 from crossloop.storage.news_store import NewsStore
+from crossloop.vendor.check_puzzle import check
 
 DEV_SMOKE_DATE = date(2024, 1, 1)
 _USER_AGENT = "CrossLoopBot/0.1 (dev smoke test)"
@@ -144,3 +147,50 @@ def test_live_fact_extraction_and_clue_generation_with_real_llm(tmp_path):
         assert 3 <= len(candidate.answer) <= 9
         assert candidate.answer.isalpha() and candidate.answer.isupper()
         assert candidate.answer.lower() not in candidate.clue.lower()
+
+
+@pytest.mark.live
+def test_live_end_to_end_simulation_with_real_llm(tmp_path):
+    """Phase 5 end-to-end: all three personas, real LLM, against the
+    already-cached, real Phase 4 draft puzzle for the reserved dev date.
+
+    Skips (does not fabricate) if no API key is configured, or if no draft
+    puzzle has been cached for this date yet (run generate-puzzle first).
+    """
+    settings = get_settings()
+    if not settings.api_key:
+        pytest.skip("no LLM API key configured in this environment")
+
+    source_store = NewsStore(settings.data_dir)
+    draft = source_store.load_puzzle_draft(DEV_SMOKE_DATE)
+    acquisition = source_store.load_acquisition(DEV_SMOKE_DATE)
+    if draft is None or draft.puzzle is None or acquisition is None:
+        pytest.skip(
+            "no cached draft puzzle/articles for the dev date; run ingest + generate-puzzle first"
+        )
+
+    register_default_providers()
+    llm = create_provider(settings)
+    player = CrosswordPlayerAgent(
+        llm,
+        max_response_retries=settings.player_max_response_retries,
+        context_max_chars_per_article=settings.player_context_max_chars_per_article,
+        context_max_total_full_chars=settings.player_context_max_total_full_chars,
+    )
+    pipeline = GameSimulationPipeline(
+        store=NewsStore(tmp_path),
+        player=player,
+        model_name=settings.model_name,
+        prompt_version="player-turn-v1",
+    )
+
+    simulation = asyncio.run(pipeline.simulate_all(draft.puzzle, acquisition.articles))
+    assert len(simulation.plays) == 3
+
+    final_puzzle = draft.puzzle.model_copy(update={"plays": simulation.plays})
+    errors = check(final_puzzle.to_official_dict())
+    assert errors == [], f"live simulation output failed the official checker: {errors}"
+
+    for play, telemetry in zip(simulation.plays, simulation.telemetry, strict=True):
+        assert 0 <= play.words_solved <= 8
+        assert telemetry.llm_requests > 0

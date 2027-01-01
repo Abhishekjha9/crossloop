@@ -89,6 +89,23 @@ class Settings(BaseSettings):
         description="Valid layouts collected per attempt before scoring/picking best",
     )
 
+    # Player / gameplay (Phase 5)
+    player_max_response_retries: int = Field(
+        default=2,
+        ge=0,
+        description="Bounded retries per turn for provider errors or malformed JSON",
+    )
+    player_context_max_chars_per_article: int = Field(
+        default=2000,
+        ge=0,
+        description="Deterministic per-article truncation for full-article topics",
+    )
+    player_context_max_total_full_chars: int = Field(
+        default=12000,
+        ge=0,
+        description="Cumulative full-article budget; excess degrades to headlines",
+    )
+
 
 def get_settings() -> Settings:
     """Load settings fresh from the current environment / .env file."""
