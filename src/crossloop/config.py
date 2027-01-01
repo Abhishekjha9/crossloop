@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     training_runs_dir: Path = Field(
         default=Path("./data/runs"), description="Isolated, per-run-id training artifacts"
     )
+    evaluation_runs_dir: Path = Field(
+        default=Path("./data/evaluations"), description="Isolated, per-run-id evaluation artifacts"
+    )
 
     random_seed: int = Field(default=42)
 

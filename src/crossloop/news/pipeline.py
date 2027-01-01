@@ -26,24 +26,28 @@ class NewsPipeline:
         self.validator = validator
         self.extractor = extractor
 
-    def ingest(self, news_date: date, refresh: bool = False) -> NewsAcquisitionResult:
+    def ingest(
+        self, news_date: date, refresh: bool = False, *, allow_eval_access: bool = False
+    ) -> NewsAcquisitionResult:
         if not refresh and self.store.has_articles(news_date):
-            cached = self.store.load_acquisition(news_date)
+            cached = self.store.load_acquisition(news_date, allow_eval_access=allow_eval_access)
             if cached is not None:
                 return cached
         result = self.source.fetch(news_date)
-        self.store.save_acquisition(result)
+        self.store.save_acquisition(result, allow_eval_access=allow_eval_access)
         return result
 
-    async def extract_facts(self, news_date: date, refresh: bool = False) -> FactBank:
+    async def extract_facts(
+        self, news_date: date, refresh: bool = False, *, allow_eval_access: bool = False
+    ) -> FactBank:
         if not refresh and self.store.has_facts(news_date):
-            cached = self.store.load_fact_bank(news_date)
+            cached = self.store.load_fact_bank(news_date, allow_eval_access=allow_eval_access)
             if cached is not None:
                 return cached
         if self.extractor is None:
             raise RuntimeError("extract_facts requires a FactExtractor (LLM provider configured)")
 
-        acquisition = self.ingest(news_date, refresh=refresh)
+        acquisition = self.ingest(news_date, refresh=refresh, allow_eval_access=allow_eval_access)
         articles_by_id = {a.article_id: a for a in acquisition.articles}
 
         all_facts = []
@@ -85,12 +89,16 @@ class NewsPipeline:
             rejections=rejections,
             stats=stats,
         )
-        self.store.save_fact_bank(bank)
+        self.store.save_fact_bank(bank, allow_eval_access=allow_eval_access)
         return bank
 
-    async def prepare_news(self, news_date: date, refresh: bool = False) -> FactBank:
-        self.ingest(news_date, refresh=refresh)
-        return await self.extract_facts(news_date, refresh=refresh)
+    async def prepare_news(
+        self, news_date: date, refresh: bool = False, *, allow_eval_access: bool = False
+    ) -> FactBank:
+        self.ingest(news_date, refresh=refresh, allow_eval_access=allow_eval_access)
+        return await self.extract_facts(
+            news_date, refresh=refresh, allow_eval_access=allow_eval_access
+        )
 
     def inspect(self, news_date: date) -> dict:
         return {

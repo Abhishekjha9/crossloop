@@ -17,6 +17,12 @@ from crossloop.schemas.learning import AdaptivePolicy, LearningState, PolicyAdju
 TARGET_LOW, TARGET_HIGH = 5, 6
 
 
+def target_error(solved: int) -> float:
+    """`max(5 - solved, solved - 6, 0)` -- 0 inside the target band, the
+    distance outside it otherwise."""
+    return float(max(TARGET_LOW - solved, solved - TARGET_HIGH, 0))
+
+
 class RoundLogEntry(BaseModel):
     """One round's full improvement-log record: predicted/observed, policy
     before/after, and enough provenance to audit the round independently.

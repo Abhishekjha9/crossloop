@@ -43,12 +43,11 @@ from crossloop.schemas.news import NewsAcquisitionResult
 from crossloop.schemas.persona import PERSONAS
 from crossloop.schemas.puzzle import CrosswordPuzzle
 from crossloop.schemas.training_run import (
-    TARGET_HIGH,
-    TARGET_LOW,
     RoundFailure,
     RoundLogEntry,
     TrainingCheckpoint,
     TrainingRunManifest,
+    target_error,
 )
 from crossloop.storage.news_store import NewsStore
 from crossloop.vendor.check_puzzle import check
@@ -75,12 +74,6 @@ def player_config_hash(
         f"{context_max_chars_per_article}|{context_max_total_full_chars}"
     )
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
-
-
-def _distance_from_target(score: int) -> float:
-    if TARGET_LOW <= score <= TARGET_HIGH:
-        return 0.0
-    return float(TARGET_LOW - score) if score < TARGET_LOW else float(score - TARGET_HIGH)
 
 
 class TrainingOrchestrator:
@@ -345,9 +338,7 @@ class TrainingOrchestrator:
         )
         observed_scores = {p.persona: p.words_solved for p in simulation.plays}
         gave_up = {p.persona: p.gave_up for p in simulation.plays}
-        distance = {
-            persona: _distance_from_target(score) for persona, score in observed_scores.items()
-        }
+        distance = {persona: target_error(score) for persona, score in observed_scores.items()}
 
         topic_dist: dict[str, int] = {}
         depth_dist: dict[str, int] = {}

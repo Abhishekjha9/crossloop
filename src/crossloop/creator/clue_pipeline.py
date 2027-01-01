@@ -16,23 +16,25 @@ class CluePipeline:
         self.store = store
         self.agent = agent
 
-    async def generate_clues(self, news_date: date, refresh: bool = False) -> CandidatePool:
+    async def generate_clues(
+        self, news_date: date, refresh: bool = False, *, allow_eval_access: bool = False
+    ) -> CandidatePool:
         if not refresh and self.store.has_candidate_pool(news_date):
-            cached = self.store.load_candidate_pool(news_date)
+            cached = self.store.load_candidate_pool(news_date, allow_eval_access=allow_eval_access)
             if cached is not None:
                 return cached
 
-        fact_bank = self.store.load_fact_bank(news_date)
+        fact_bank = self.store.load_fact_bank(news_date, allow_eval_access=allow_eval_access)
         if fact_bank is None:
             raise RuntimeError(f"no fact bank cached for {news_date}; run extract-facts first")
 
-        acquisition = self.store.load_acquisition(news_date)
+        acquisition = self.store.load_acquisition(news_date, allow_eval_access=allow_eval_access)
         if acquisition is None:
             raise RuntimeError(f"no ingested articles cached for {news_date}; run ingest first")
         articles_by_id = {a.article_id: a for a in acquisition.articles}
 
         pool = await self.agent.generate_pool(fact_bank, articles_by_id, news_date)
-        self.store.save_candidate_pool(pool)
+        self.store.save_candidate_pool(pool, allow_eval_access=allow_eval_access)
         return pool
 
     def inspect(self, news_date: date) -> CandidatePool | None:

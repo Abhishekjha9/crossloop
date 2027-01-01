@@ -20,6 +20,11 @@ from crossloop.creator import (
     NewsCreatorAgent,
     SemanticVerifier,
 )
+from crossloop.held_out_eval import (
+    EvaluationOrchestrator,
+    EvaluationRunError,
+    estimate_evaluation_quota,
+)
 from crossloop.learning.engine import LearningEngine
 from crossloop.llm import create_provider, register_default_providers
 from crossloop.news import (
@@ -204,6 +209,44 @@ def _build_training_orchestrator(seed: int | None = None) -> TrainingOrchestrato
         player_config_hash=config_hash,
         random_seed=settings.random_seed,
         held_out_eval_dates=held_out,
+    )
+
+
+def _build_evaluation_orchestrator(seed: int | None = None) -> EvaluationOrchestrator:
+    settings = get_settings()
+    news_pipeline = _build_pipeline(with_llm=True)
+    clue_pipeline = _build_clue_pipeline()
+    store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
+    search_config = SearchConfig(
+        seed=seed if seed is not None else settings.random_seed,
+        max_iterations=settings.puzzle_max_iterations,
+        max_backtracks=settings.puzzle_max_backtracks,
+        max_restarts=settings.puzzle_max_restarts,
+        max_layouts=settings.puzzle_max_layouts,
+    )
+    creator_agent = NewsCreatorAgent(constructor=PuzzleConstructor(), search_config=search_config)
+    player_pipeline = _build_player_pipeline()
+    config_hash = player_config_hash(
+        settings.model_name,
+        PLAYER_PROMPT_VERSION,
+        settings.player_max_response_retries,
+        settings.player_context_max_chars_per_article,
+        settings.player_context_max_total_full_chars,
+    )
+    held_out = {_parse_date(d) for d in settings.held_out_eval_dates}
+    return EvaluationOrchestrator(
+        news_store=store,
+        news_pipeline=news_pipeline,
+        clue_pipeline=clue_pipeline,
+        creator_agent=creator_agent,
+        player=player_pipeline.player,
+        model_name=settings.model_name,
+        prompt_version=PLAYER_PROMPT_VERSION,
+        runs_dir=settings.evaluation_runs_dir,
+        training_runs_dir=settings.training_runs_dir,
+        player_config_hash=config_hash,
+        random_seed=settings.random_seed,
+        designated_held_out_dates=held_out,
     )
 
 
@@ -615,6 +658,50 @@ def estimate_training(
     settings = get_settings()
     estimate = estimate_training_quota(len(date_list), settings)
     typer.echo(json.dumps(estimate, indent=2))
+
+
+@app.command(name="estimate-evaluation")
+def estimate_evaluation(
+    dates: str = typer.Option(..., "--dates", help="3 comma-separated distinct ISO dates"),
+) -> None:
+    """Preflight: estimate LLM request volume for evaluate. No network/LLM calls."""
+    date_list = [_parse_date(d.strip()) for d in dates.split(",") if d.strip()]
+    settings = get_settings()
+    estimate = estimate_evaluation_quota(len(date_list), settings)
+    typer.echo(json.dumps(estimate, indent=2))
+
+
+@app.command()
+def evaluate(
+    training_run: str = typer.Option(..., "--training-run", help="Completed run-training run id"),
+    dates: str = typer.Option(..., "--dates", help="3 comma-separated distinct held-out ISO dates"),
+    submission_date: str = typer.Option(..., "--submission-date", help="ISO date"),
+    run_id: str = typer.Option(..., "--run-id", help="Isolated evaluation run id"),
+    resume: bool = typer.Option(False, "--resume", help="Continue a checkpointed evaluation run"),
+    seed: int | None = typer.Option(None, "--seed", help="Override the construction search seed"),
+) -> None:
+    """Live: controlled held-out comparison of the initial vs. frozen trained
+    policy on 3 unseen dates, then export final-1/2/3.json from the trained
+    variant. Requires an already-completed `run-training` run. Do not launch
+    this against genuine submission dates until that training run has
+    finished successfully and the dates are confirmed.
+    """
+    date_list = [_parse_date(d.strip()) for d in dates.split(",") if d.strip()]
+    sub_date = _parse_date(submission_date)
+    orchestrator = _build_evaluation_orchestrator(seed=seed)
+    try:
+        checkpoint = asyncio.run(
+            orchestrator.run(training_run, date_list, sub_date, run_id, resume=resume)
+        )
+        settings = get_settings()
+        exported = orchestrator.export_final_puzzles(run_id, settings.output_dir)
+    except EvaluationRunError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    if checkpoint.summary:
+        typer.echo(json.dumps(checkpoint.summary.model_dump(mode="json"), indent=2))
+    typer.echo(f"exported: {[str(p) for p in exported]}")
 
 
 if __name__ == "__main__":

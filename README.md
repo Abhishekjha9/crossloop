@@ -277,6 +277,11 @@ uv run crossloop freeze-learning [--unfreeze]                 # stop/resume futu
 uv run crossloop estimate-training --dates d1,d2,d3,d4,d5       # preflight, no network/LLM calls
 uv run crossloop run-training --dates d1,d2,d3,d4,d5 --run-id r # live: 5-round autonomous training
 uv run crossloop run-training --dates d1,d2,d3,d4,d5 --run-id r --resume  # continue after a failure
+uv run crossloop estimate-evaluation --dates d1,d2,d3                # preflight, no network/LLM calls
+uv run crossloop evaluate --training-run r --dates d1,d2,d3 \
+    --submission-date d4 --run-id e                  # live: controlled held-out comparison + export
+uv run crossloop evaluate --training-run r --dates d1,d2,d3 \
+    --submission-date d4 --run-id e --resume                         # continue after a failure
 ```
 
 `ingest`/`extract-facts`/`prepare-news`/`generate-clues`/`generate-puzzle`/`play`/`simulate`
@@ -666,12 +671,90 @@ serialization round-trips.
 Not yet implemented (explicit Phase 7 scope limit): reading from the final
 held-out evaluation dates, and Phase 8 evaluation itself.
 
-## Readiness for Phase 8
+## Phase 8: Controlled Evaluation and Final Puzzle Export
 
-Acquisition, extraction, clue generation, grid construction, player
-simulation, adaptive learning, and now autonomous five-round training
-orchestration are all implemented, tested, and produce genuine,
-official-checker-compatible puzzles end-to-end. Phase 8 can run
-`run-training` against the real training dates and then evaluate the
-frozen final policy against the held-out dates without further schema or
-orchestration changes.
+`EvaluationOrchestrator` (`crossloop/held_out_eval/orchestrator.py`) answers
+one question honestly: does the trained creator outperform its initial
+policy on unseen dates? `crossloop evaluate --training-run <id> --dates
+d1,d2,d3 --submission-date <date> --run-id <id>` runs it end to end.
+
+Key properties:
+
+* **Requires a genuinely completed training run.** Loads
+  `<training-run>/checkpoint.json`, rejects it if `status != "completed"`
+  or the final policy isn't `frozen`.
+* **Three distinct, unseen, designated dates.** Rejected if any date was
+  part of the training run's 5 dates, is the 2024-01-01 dev date, or (when
+  `CROSSLOOP_HELD_OUT_EVAL_DATES` is configured) isn't one of the
+  designated held-out dates. Exactly one date must equal
+  `submission_date - 1 day`.
+* **Controlled comparison, same snapshot.** For each date, news/facts/clues
+  are fetched *once* (via `NewsPipeline`/`CluePipeline` with
+  `allow_eval_access=True`, since these are genuinely held-out dates) and
+  reused for both variants -- only the `LearningState` differs: baseline
+  uses `LearningState(policy=initial_policy)` (no learned model at all),
+  trained uses the training run's full final `LearningState` (frozen
+  policy + learned difficulty model). Construction always completes before
+  either puzzle is played; policy-driven clue-variant selection differences
+  between the two are counted and reported (`candidate_selection_differences`),
+  never hidden. Neither policy is ever updated.
+* **Metrics**, per `EvaluationSummary`/`DateComparison`: persona scores,
+  `target_error(solved) = max(5-solved, solved-6, 0)`, % of plays landing in
+  the 5-6 band, give-up rate, official-checker pass/fail, topic/depth/style
+  distribution, unique source articles, construction latency, and
+  simulation LLM usage -- baseline vs. trained, with the improvement
+  (or regression) reported as-is. `sample_size_note` flags the 3-date,
+  9-play-per-variant sample as too small for strong statistical claims.
+* **Final export.** The trained variant's 3 puzzles get puzzle ids
+  `final-1`/`final-2`/`final-3` (matching the exact ids the assignment's
+  sample data uses) and are written to `final-{1,2,3}.json` under
+  `CROSSLOOP_OUTPUT_DIR` (plus an archival copy under the evaluation run's
+  own `export/` directory), each re-verified against the unmodified
+  `check_puzzle.py` before being returned.
+* **Isolated artifacts per run**, under `CROSSLOOP_EVALUATION_RUNS_DIR/<run_id>/`:
+  `manifest.json`, `policy_initial.json`, `policy_final.json`,
+  `checkpoint.json`, `comparison_report.{json,md}`, `records/<date>-
+  {baseline,trained}.json`, `puzzles/<date>-{baseline,trained}.json`,
+  `export/final-{1,2,3}.json`. Gameplay/puzzle artifacts are deliberately
+  *not* written through `NewsStore`'s per-date puzzle/play slots, since
+  those are keyed by date only and each date here needs two independently
+  played puzzles -- reusing them would let one variant's save silently
+  clobber the other's.
+* **Resumable, idempotent, invariant-checked.** `--resume` skips dates
+  already present in `checkpoint.comparisons` (each (date, variant)'s
+  record/puzzle files on disk also short-circuit replay at a finer grain);
+  player-config-hash and the training run's initial/final policies are
+  re-verified on every resume and raise if either has drifted.
+* **Preflight**: `crossloop estimate-evaluation --dates d1,d2,d3` -- pure
+  arithmetic, no network/LLM calls.
+
+See `tests/test_evaluation_orchestrator.py` (mocked pipelines/player, real
+construction and official checker) for coverage of date isolation
+(training-seen dates, non-designated dates), submission-date validation,
+baseline-vs-trained comparison and candidate-selection differences, frozen-
+policy integrity, resume behavior (no replayed gameplay), metric
+calculations against the exact `target_error` formula, and official export
+compatibility.
+
+Not yet implemented / explicit scope limits: reading from dates outside the
+designated held-out set, and anything beyond this one controlled
+comparison (no further phases are scoped in this assignment).
+
+## Live execution and quota
+
+Run in this order, never skipping ahead:
+
+```bash
+uv run crossloop estimate-training --dates d1,d2,d3,d4,d5   # preflight
+uv run crossloop run-training --dates d1,d2,d3,d4,d5 --run-id main-run
+# confirm: crossloop's own checkpoint.json shows status == "completed"
+uv run crossloop estimate-evaluation --dates h1,h2,h3        # preflight
+uv run crossloop evaluate --training-run main-run --dates h1,h2,h3 \
+    --submission-date <h3 + 1 day> --run-id main-eval
+```
+
+Do not launch `evaluate` against genuine submission dates until
+`run-training`'s checkpoint for that run id genuinely reports
+`"status": "completed"` and the submission date has been confirmed --
+`EvaluationOrchestrator` enforces this (it raises rather than proceeding),
+but the live run should never be started speculatively regardless.
