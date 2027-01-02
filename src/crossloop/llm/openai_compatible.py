@@ -20,7 +20,26 @@ class OpenAICompatibleProvider(LLMProvider):
     Works unmodified against OpenAI and Groq (and anything else that
     implements the same wire format) -- only `api_base_url` and
     `model_name` need to change.
+
+    `max_tokens`/`reasoning_effort` are optional and only sent when set
+    (default: unset, i.e. identical request body to before they existed).
+    They matter for reasoning models on Groq's free tier: with no
+    `max_tokens`, a batched JSON response can be truncated mid-document by
+    the model's own chain-of-thought tokens before it ever writes the
+    answer, which the server then rejects outright (400
+    `json_validate_failed`) rather than returning a parseable partial body.
     """
+
+    def __init__(
+        self,
+        *,
+        max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
 
     def _url(self) -> str:
         base = self.api_base_url or DEFAULT_BASE_URL
@@ -33,6 +52,10 @@ class OpenAICompatibleProvider(LLMProvider):
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if self.max_tokens is not None:
+            body["max_tokens"] = self.max_tokens
+        if self.reasoning_effort is not None:
+            body["reasoning_effort"] = self.reasoning_effort
         return body
 
     async def complete(self, messages: list[LLMMessage], *, json_mode: bool = False) -> LLMResponse:

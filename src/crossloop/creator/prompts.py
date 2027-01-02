@@ -16,6 +16,8 @@ from crossloop.schemas.news import NewsFact
 
 GENERATION_PROMPT_VERSION = "clue-gen-v1"
 VERIFICATION_PROMPT_VERSION = "clue-verify-v1"
+BATCH_GENERATION_PROMPT_VERSION = "clue-gen-batch-v1"
+BATCH_VERIFICATION_PROMPT_VERSION = "clue-verify-batch-v1"
 
 _GENERATION_SYSTEM = (
     "You are a crossword clue writer for a daily news-based crossword. "
@@ -86,4 +88,77 @@ def build_verification_messages(
     return [
         LLMMessage(role="system", content=_VERIFICATION_SYSTEM),
         LLMMessage(role="user", content=user),
+    ]
+
+
+_BATCH_GENERATION_SYSTEM = _GENERATION_SYSTEM.replace(
+    "For the given answer, write up to 3 DISTINCT clues, one per style:",
+    "You will be given several numbered facts. For EACH fact's answer, independently "
+    "write up to 3 DISTINCT clues, one per style:",
+).replace(
+    "Respond with a JSON array ONLY (no prose, no markdown fences), matching: "
+    '[{"style": "direct|descriptive|indirect", "clue": "...", '
+    '"evidence_used": "verbatim span of the source text this clue relies on"}]',
+    "Respond with a JSON array ONLY (no prose, no markdown fences), one entry per fact "
+    'index given, matching: [{"fact_index": 0, "candidates": [{"style": '
+    '"direct|descriptive|indirect", "clue": "...", "evidence_used": "verbatim span of '
+    "that fact's own source text this clue relies on\"}]}]",
+)
+
+_BATCH_VERIFICATION_SYSTEM = _VERIFICATION_SYSTEM.replace(
+    "For each candidate clue, assess it against the source text and the stated answer. "
+    "Respond with a JSON array ONLY (no prose, no markdown fences), one object per "
+    "candidate in the same order given, matching: "
+    '[{"style": "...", "factually_grounded": bool, "answer_identifiable": bool, '
+    '"clear": bool, "natural": bool, "depth_correct": bool, "notes": "short reason"}]\n',
+    "You will be given several numbered facts, each with its own candidate clues. For "
+    "EACH fact's candidates, assess them against that fact's own source text and "
+    "stated answer -- the grounding, clarity, and depth checks below are exactly as "
+    "rigorous as for a single candidate; only the response format is terser. Respond "
+    "with a JSON array ONLY (no prose, no markdown fences, no explanations), one entry "
+    'per fact index given, matching: [{"fact_index": 0, "results": [{"style": "...", '
+    '"factually_grounded": bool, "answer_identifiable": bool, "clear": bool, "natural": '
+    'bool, "depth_correct": bool}]}] -- omit "notes" entirely to keep the response short.\n',
+)
+
+
+def build_batch_generation_messages(
+    facts_and_sources: list[tuple[NewsFact, str]],
+) -> list[LLMMessage]:
+    blocks = []
+    for i, (fact, source_text) in enumerate(facts_and_sources):
+        blocks.append(
+            f"Fact {i}:\n"
+            f"Answer: {fact.answer}\n"
+            f"Topic: {fact.topic}\n"
+            f"Answer type: {fact.answer_type}\n"
+            f"Knowledge depth available: {fact.depth}\n"
+            f"Underlying fact: {fact.statement}\n"
+            f"<source>\n{source_text}\n</source>"
+        )
+    return [
+        LLMMessage(role="system", content=_BATCH_GENERATION_SYSTEM),
+        LLMMessage(role="user", content="\n\n".join(blocks)),
+    ]
+
+
+def build_batch_verification_messages(
+    items: list[tuple[NewsFact, list[dict], str]],
+) -> list[LLMMessage]:
+    blocks = []
+    for i, (fact, candidates, source_text) in enumerate(items):
+        candidate_lines = "\n".join(
+            f"{j + 1}. [{c['style']}] {c['clue']}" for j, c in enumerate(candidates)
+        )
+        blocks.append(
+            f"Fact {i}:\n"
+            f"Answer: {fact.answer}\n"
+            f"Claimed knowledge depth: {fact.depth}\n"
+            f"Underlying fact: {fact.statement}\n"
+            f"<source>\n{source_text}\n</source>\n"
+            f"Candidate clues:\n{candidate_lines}"
+        )
+    return [
+        LLMMessage(role="system", content=_BATCH_VERIFICATION_SYSTEM),
+        LLMMessage(role="user", content="\n\n".join(blocks)),
     ]

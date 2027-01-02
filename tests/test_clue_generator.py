@@ -123,3 +123,47 @@ async def test_generate_caches_within_session():
     await gen.generate(fact, article)
     await gen.generate(fact, article)
     assert llm.calls == 1
+
+
+async def test_generate_many_with_batching_disabled_makes_one_call_per_fact():
+    reply = json.dumps([{"style": "direct", "clue": "A sport.", "evidence_used": "cricket"}])
+    llm = ScriptedLLM([reply, reply, reply])
+    gen = ClueGenerator(llm, batch_max_items=1)
+    facts = [_fact(fact_id=f"f{i}") for i in range(3)]
+    results = await gen.generate_many([(f, _article()) for f in facts])
+    assert llm.calls == 3
+    assert all(len(results[f.fact_id].raw_candidates) == 1 for f in facts)
+
+
+async def test_generate_many_batches_multiple_facts_into_one_call():
+    reply = json.dumps(
+        [
+            {
+                "fact_index": 0,
+                "candidates": [{"style": "direct", "clue": "c0", "evidence_used": "e"}],
+            },
+            {
+                "fact_index": 1,
+                "candidates": [{"style": "indirect", "clue": "c1", "evidence_used": "e"}],
+            },
+        ]
+    )
+    llm = ScriptedLLM([reply])
+    gen = ClueGenerator(llm, batch_max_items=10, batch_max_chars=100_000)
+    facts = [_fact(fact_id="f0"), _fact(fact_id="f1")]
+    results = await gen.generate_many([(f, _article()) for f in facts])
+    assert llm.calls == 1
+    assert results["f0"].raw_candidates[0].clue == "c0"
+    assert results["f1"].raw_candidates[0].style == "indirect"
+
+
+async def test_generate_many_reuses_already_cached_facts_without_a_new_call():
+    reply = json.dumps([{"style": "direct", "clue": "c0", "evidence_used": "e"}])
+    llm = ScriptedLLM([reply])
+    gen = ClueGenerator(llm, batch_max_items=10, batch_max_chars=100_000)
+    fact = _fact(fact_id="f0")
+    await gen.generate(fact, _article())
+    assert llm.calls == 1
+    results = await gen.generate_many([(fact, _article())])
+    assert llm.calls == 1  # served from cache, no new call
+    assert results["f0"].raw_candidates[0].clue == "c0"

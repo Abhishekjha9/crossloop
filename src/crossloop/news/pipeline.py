@@ -55,14 +55,18 @@ class NewsPipeline:
         llm_requests = 0
         total_latency = 0.0
         total_tokens = 0
-        for article in acquisition.articles:
-            outcome = await self.extractor.extract(article)
+        seen_responses: set[int] = set()
+        for outcome in await self.extractor.extract_many(acquisition.articles):
             all_facts.extend(outcome.facts)
             rejections.extend(outcome.rejections)
-            if outcome.llm_response is not None:
+            response = outcome.llm_response
+            # A batched call's single LLMResponse is shared by every article
+            # in that batch -- count each distinct response object once.
+            if response is not None and id(response) not in seen_responses:
+                seen_responses.add(id(response))
                 llm_requests += 1
-                total_latency += outcome.llm_response.latency_seconds
-                total_tokens += outcome.llm_response.usage.total_tokens or 0
+                total_latency += response.latency_seconds
+                total_tokens += response.usage.total_tokens or 0
 
         validation = self.validator.validate(all_facts, articles_by_id, news_date)
         rejections.extend(validation.rejections)

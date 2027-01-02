@@ -15,8 +15,13 @@ from typing import NamedTuple
 
 from crossloop.creator.clue_generator import source_text_for
 from crossloop.creator.clue_validator import StagedCandidate
-from crossloop.creator.prompts import VERIFICATION_PROMPT_VERSION, build_verification_messages
+from crossloop.creator.prompts import (
+    VERIFICATION_PROMPT_VERSION,
+    build_batch_verification_messages,
+    build_verification_messages,
+)
 from crossloop.llm.base import LLMError, LLMProvider, LLMResponse
+from crossloop.llm.batching import chunk_by_budget
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +51,7 @@ class VerificationOutcome(NamedTuple):
     error: str | None
 
 
-def _parse_results(text: str, expected_styles: list[str]) -> dict[str, VerificationResult]:
-    items = json.loads(text)
-    if not isinstance(items, list):
-        raise ValueError("expected a JSON array")
-
+def _parse_result_list(items: list, expected_styles: list[str]) -> dict[str, VerificationResult]:
     results: dict[str, VerificationResult] = {}
     for i, item in enumerate(items):
         if not isinstance(item, dict):
@@ -72,13 +73,42 @@ def _parse_results(text: str, expected_styles: list[str]) -> dict[str, Verificat
     return results
 
 
+def _parse_results(text: str, expected_styles: list[str]) -> dict[str, VerificationResult]:
+    items = json.loads(text)
+    if not isinstance(items, list):
+        raise ValueError("expected a JSON array")
+    return _parse_result_list(items, expected_styles)
+
+
+def _parse_batch_results(
+    text: str, expected_by_index: dict[int, list[str]]
+) -> dict[int, dict[str, VerificationResult]]:
+    items = json.loads(text)
+    if not isinstance(items, list):
+        raise ValueError("expected a JSON array")
+    by_index: dict[int, dict[str, VerificationResult]] = {}
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("fact_index"), int):
+            idx = item["fact_index"]
+            expected = expected_by_index.get(idx, [])
+            by_index[idx] = _parse_result_list(item.get("results", []), expected)
+    return by_index
+
+
 class SemanticVerifier:
     def __init__(
-        self, llm: LLMProvider, max_parse_retries: int = 1, max_source_chars: int | None = 3000
+        self,
+        llm: LLMProvider,
+        max_parse_retries: int = 1,
+        max_source_chars: int | None = 3000,
+        batch_max_items: int = 1,
+        batch_max_chars: int = 12000,
     ) -> None:
         self.llm = llm
         self.max_parse_retries = max_parse_retries
         self.max_source_chars = max_source_chars
+        self.batch_max_items = batch_max_items
+        self.batch_max_chars = batch_max_chars
         self.prompt_version = VERIFICATION_PROMPT_VERSION
 
     async def verify_batch(self, candidates: list[StagedCandidate]) -> VerificationOutcome:
@@ -121,3 +151,83 @@ class SemanticVerifier:
             llm_response=last_response,
             error="invalid_or_empty_response_after_retries",
         )
+
+    async def verify_many(self, groups: list[list[StagedCandidate]]) -> list[VerificationOutcome]:
+        """Batches multiple facts' candidate groups into token-aware chunks,
+        one LLM call per chunk. `batch_max_items <= 1` falls back to one
+        `verify_batch()` call per group, reproducing pre-batching behavior.
+        Empty groups are passed through unchanged (no call needed).
+        """
+        non_empty = [(i, g) for i, g in enumerate(groups) if g]
+        results: list[VerificationOutcome | None] = [None] * len(groups)
+        for i, g in enumerate(groups):
+            if not g:
+                results[i] = VerificationOutcome(results_by_style={}, llm_response=None, error=None)
+
+        def _cost(pair: tuple[int, list[StagedCandidate]]) -> int:
+            _, group = pair
+            fact, article = group[0].fact, group[0].article
+            return len(source_text_for(fact, article, max_chars=self.max_source_chars))
+
+        for chunk in chunk_by_budget(
+            non_empty, max_items=self.batch_max_items, max_chars=self.batch_max_chars, cost_fn=_cost
+        ):
+            if len(chunk) == 1:
+                idx, group = chunk[0]
+                results[idx] = await self.verify_batch(group)
+            else:
+                for idx, outcome in (await self._verify_batch_multi(chunk)).items():
+                    results[idx] = outcome
+        return results  # type: ignore[return-value]
+
+    async def _verify_batch_multi(
+        self, chunk: list[tuple[int, list[StagedCandidate]]]
+    ) -> dict[int, VerificationOutcome]:
+        items = []
+        styles_by_index: dict[int, list[str]] = {}
+        for i, (_, group) in enumerate(chunk):
+            fact = group[0].fact
+            article = group[0].article
+            source_text = source_text_for(fact, article, max_chars=self.max_source_chars)
+            payload = [{"style": c.style, "clue": c.clue} for c in group]
+            items.append((fact, payload, source_text))
+            styles_by_index[i] = [c.style for c in group]
+        messages = build_batch_verification_messages(items)
+
+        last_response: LLMResponse | None = None
+        for attempt in range(1, self.max_parse_retries + 2):
+            try:
+                response = await self.llm.complete(messages, json_mode=True)
+            except LLMError as exc:
+                logger.warning("batched verification LLM call failed: %s", exc)
+                return {
+                    orig_idx: VerificationOutcome(
+                        results_by_style={}, llm_response=None, error=f"llm_error: {exc}"
+                    )
+                    for orig_idx, _ in chunk
+                }
+
+            last_response = response
+            try:
+                by_index = _parse_batch_results(response.text, styles_by_index)
+            except (json.JSONDecodeError, ValueError) as exc:
+                logger.warning("batched verification parse failure (attempt %d): %s", attempt, exc)
+                continue
+
+            return {
+                orig_idx: VerificationOutcome(
+                    results_by_style=by_index.get(i, {}),
+                    llm_response=response,
+                    error=None if i in by_index else "missing_from_batch_response",
+                )
+                for i, (orig_idx, _) in enumerate(chunk)
+            }
+
+        return {
+            orig_idx: VerificationOutcome(
+                results_by_style={},
+                llm_response=last_response,
+                error="invalid_or_empty_response_after_retries",
+            )
+            for orig_idx, _ in chunk
+        }

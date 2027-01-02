@@ -20,10 +20,10 @@ class ScriptedLLM(LLMProvider):
         return LLMResponse(text=self.replies.pop(0), model="scripted", latency_seconds=0.1)
 
 
-def _fact() -> NewsFact:
+def _fact(fact_id: str = "f1") -> NewsFact:
     return NewsFact.model_validate(
         dict(
-            fact_id="f1",
+            fact_id=fact_id,
             article_id="a1",
             topic="sports",
             statement="The team won the cricket world cup.",
@@ -52,9 +52,9 @@ def _article() -> NewsArticle:
     )
 
 
-def _staged(style: str, clue: str) -> StagedCandidate:
+def _staged(style: str, clue: str, fact_id: str = "f1") -> StagedCandidate:
     return StagedCandidate(
-        fact=_fact(), article=_article(), style=style, clue=clue, evidence="cricket"
+        fact=_fact(fact_id), article=_article(), style=style, clue=clue, evidence="cricket"
     )
 
 
@@ -133,3 +133,52 @@ async def test_verify_batch_empty_input_short_circuits():
     outcome = await verifier.verify_batch([])
     assert outcome.results_by_style == {}
     assert outcome.error is None
+
+
+def _passing(style: str) -> dict:
+    return {
+        "style": style,
+        "factually_grounded": True,
+        "answer_identifiable": True,
+        "clear": True,
+        "natural": True,
+        "depth_correct": True,
+    }
+
+
+async def test_verify_many_with_batching_disabled_makes_one_call_per_group():
+    reply = json.dumps([_passing("direct")])
+    verifier = SemanticVerifier(ScriptedLLM([reply, reply]), batch_max_items=1)
+    groups = [
+        [_staged("direct", "clue a", fact_id="f1")],
+        [_staged("direct", "clue b", fact_id="f2")],
+    ]
+    outcomes = await verifier.verify_many(groups)
+    assert len(outcomes) == 2
+    assert all(o.results_by_style["direct"].passes for o in outcomes)
+
+
+async def test_verify_many_batches_multiple_facts_into_one_call():
+    reply = json.dumps(
+        [
+            {"fact_index": 0, "results": [_passing("direct")]},
+            {"fact_index": 1, "results": [{**_passing("indirect"), "factually_grounded": False}]},
+        ]
+    )
+    verifier = SemanticVerifier(ScriptedLLM([reply]), batch_max_items=10, batch_max_chars=100_000)
+    groups = [
+        [_staged("direct", "clue a", fact_id="f1")],
+        [_staged("indirect", "clue b", fact_id="f2")],
+    ]
+    outcomes = await verifier.verify_many(groups)
+    assert outcomes[0].results_by_style["direct"].passes is True
+    assert outcomes[1].results_by_style["indirect"].passes is False
+
+
+async def test_verify_many_skips_empty_groups_without_a_call():
+    reply = json.dumps([_passing("direct")])
+    verifier = SemanticVerifier(ScriptedLLM([reply]), batch_max_items=10, batch_max_chars=100_000)
+    groups = [[], [_staged("direct", "clue a", fact_id="f1")]]
+    outcomes = await verifier.verify_many(groups)
+    assert outcomes[0].results_by_style == {}
+    assert outcomes[1].results_by_style["direct"].passes is True

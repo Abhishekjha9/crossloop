@@ -26,7 +26,7 @@ from crossloop.held_out_eval import (
     estimate_evaluation_quota,
 )
 from crossloop.learning.engine import LearningEngine
-from crossloop.llm import create_provider, register_default_providers
+from crossloop.llm import create_component_provider, register_default_providers
 from crossloop.news import (
     CategoryAcquirer,
     FactExtractor,
@@ -84,31 +84,54 @@ def _build_pipeline(*, with_llm: bool) -> NewsPipeline:
 
     extractor = None
     if with_llm:
-        if not settings.api_key:
+        if not (settings.api_key or settings.extraction_api_key):
             raise typer.BadParameter(
                 "no LLM API key configured (set CROSSLOOP_API_KEY / .env) -- "
                 "required for extract-facts and prepare-news"
             )
         register_default_providers()
-        extractor = FactExtractor(create_provider(settings))
+        extractor = FactExtractor(
+            create_component_provider("extraction", settings),
+            batch_max_items=settings.extraction_batch_max_items,
+            batch_max_chars=settings.extraction_batch_max_chars,
+        )
 
     return NewsPipeline(source=source, store=store, validator=validator, extractor=extractor)
 
 
 def _build_clue_pipeline() -> CluePipeline:
     settings = get_settings()
-    if not settings.api_key:
+    if not (settings.api_key or settings.generation_api_key):
         raise typer.BadParameter(
             "no LLM API key configured (set CROSSLOOP_API_KEY / .env) -- "
             "required for generate-clues"
         )
+    if (
+        settings.verification_llm_provider == "openai_compatible"
+        and not settings.verification_api_key
+    ):
+        raise typer.BadParameter(
+            "no verification provider API key configured (set "
+            "CROSSLOOP_VERIFICATION_API_KEY / .env) -- required for generate-clues"
+        )
     register_default_providers()
     store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
-    llm = create_provider(settings)
+    generation_llm = create_component_provider("generation", settings)
+    verification_llm = create_component_provider("verification", settings)
     agent = ClueGenerationAgent(
-        generator=ClueGenerator(llm, max_source_chars=settings.clue_prompt_max_source_chars),
+        generator=ClueGenerator(
+            generation_llm,
+            max_source_chars=settings.clue_prompt_max_source_chars,
+            batch_max_items=settings.generation_batch_max_items,
+            batch_max_chars=settings.generation_batch_max_chars,
+        ),
         validator=ClueValidator(),
-        verifier=SemanticVerifier(llm, max_source_chars=settings.clue_prompt_max_source_chars),
+        verifier=SemanticVerifier(
+            verification_llm,
+            max_source_chars=settings.clue_prompt_max_source_chars,
+            batch_max_items=settings.verification_batch_max_items,
+            batch_max_chars=settings.verification_batch_max_chars,
+        ),
         max_facts=settings.clue_max_facts_per_day,
         max_regenerations_per_fact=settings.clue_max_regenerations_per_fact,
     )
@@ -156,13 +179,13 @@ def _build_learning_store() -> LearningStore:
 
 def _build_player_pipeline() -> GameSimulationPipeline:
     settings = get_settings()
-    if not settings.api_key:
+    if not (settings.api_key or settings.player_api_key):
         raise typer.BadParameter(
             "no LLM API key configured (set CROSSLOOP_API_KEY / .env) -- required for play/simulate"
         )
     register_default_providers()
     store = NewsStore(settings.data_dir, held_out_eval_dates=settings.held_out_eval_dates)
-    llm = create_provider(settings)
+    llm = create_component_provider("player", settings)
     player = CrosswordPlayerAgent(
         llm,
         max_response_retries=settings.player_max_response_retries,
@@ -172,7 +195,7 @@ def _build_player_pipeline() -> GameSimulationPipeline:
     return GameSimulationPipeline(
         store=store,
         player=player,
-        model_name=settings.model_name,
+        model_name=llm.model_name,
         prompt_version=PLAYER_PROMPT_VERSION,
     )
 

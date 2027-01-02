@@ -1,6 +1,16 @@
 """Orchestrates clue generation: select facts, generate, validate, verify,
 score, and assemble the daily candidate pool. One bounded regeneration pass
 per fact when every variant fails verification.
+
+Generation and verification proceed in rounds across *all* pending facts at
+once (round 0 = every selected fact's first attempt; round N = only the
+facts still needing regeneration after round N-1) so that
+`ClueGenerator.generate_many`/`SemanticVerifier.verify_many`'s token-aware
+batching can pack many facts into one LLM call. With batching disabled
+(`batch_max_items=1`, the default), each round-batched call degrades to
+exactly the same one-call-per-fact sequence as before -- the round
+restructuring does not change per-fact results or stats, only the order in
+which independent facts' calls are issued.
 """
 
 from __future__ import annotations
@@ -14,7 +24,7 @@ from crossloop.creator.quality_scorer import score_candidate
 from crossloop.creator.selection import select_facts_for_generation
 from crossloop.creator.semantic_verifier import SemanticVerifier
 from crossloop.schemas.clue import CandidatePool, ClueCandidate, ClueRejection, GenerationStats
-from crossloop.schemas.news import FactBank, NewsArticle
+from crossloop.schemas.news import FactBank, NewsArticle, NewsFact
 
 
 class ClueGenerationAgent:
@@ -44,11 +54,17 @@ class ClueGenerationAgent:
 
         accepted: list[ClueCandidate] = []
         rejections: list[ClueRejection] = []
-        llm_requests = 0
-        regenerations = 0
-        total_latency = 0.0
-        total_tokens = 0
+        stats_acc = {"llm_requests": 0, "regenerations": 0, "latency": 0.0, "tokens": 0}
+        seen_responses: set[int] = set()
 
+        def _count_response(response) -> None:
+            if response is not None and id(response) not in seen_responses:
+                seen_responses.add(id(response))
+                stats_acc["llm_requests"] += 1
+                stats_acc["latency"] += response.latency_seconds
+                stats_acc["tokens"] += response.usage.total_tokens or 0
+
+        pending: list[tuple[NewsFact, NewsArticle]] = []
         for fact in selected:
             article = articles_by_id.get(fact.article_id)
             if article is None:
@@ -58,16 +74,24 @@ class ClueGenerationAgent:
                     )
                 )
                 continue
+            pending.append((fact, article))
 
-            fact_accepted, fact_rejections, fact_stats = await self._generate_and_verify_one(
-                fact, article, news_date
+        for round_index in range(self.max_regenerations_per_fact + 1):
+            if not pending:
+                break
+            next_pending, round_accepted, round_rejections = await self._run_round(
+                pending, news_date, _count_response
             )
-            accepted.extend(fact_accepted)
-            rejections.extend(fact_rejections)
-            llm_requests += fact_stats["llm_requests"]
-            regenerations += fact_stats["regenerations"]
-            total_latency += fact_stats["latency"]
-            total_tokens += fact_stats["tokens"]
+            accepted.extend(round_accepted)
+            rejections.extend(round_rejections)
+            if round_index < self.max_regenerations_per_fact:
+                stats_acc["regenerations"] += len(next_pending)
+            pending = next_pending if round_index < self.max_regenerations_per_fact else []
+
+        llm_requests = stats_acc["llm_requests"]
+        regenerations = stats_acc["regenerations"]
+        total_latency = stats_acc["latency"]
+        total_tokens = stats_acc["tokens"]
 
         by_topic: dict[str, int] = {}
         by_style: dict[str, int] = {}
@@ -104,35 +128,40 @@ class ClueGenerationAgent:
             news_date=news_date, candidates=accepted, rejections=rejections, stats=stats
         )
 
-    async def _generate_and_verify_one(
-        self, fact, article: NewsArticle, news_date: date
-    ) -> tuple[list[ClueCandidate], list[ClueRejection], dict]:
-        stats = {"llm_requests": 0, "regenerations": 0, "latency": 0.0, "tokens": 0}
-        accepted: list[ClueCandidate] = []
+    async def _run_round(
+        self,
+        pending: list[tuple[NewsFact, NewsArticle]],
+        news_date: date,
+        count_response,
+    ) -> tuple[list[tuple[NewsFact, NewsArticle]], list[ClueCandidate], list[ClueRejection]]:
+        """One generate+validate+verify pass over every fact in `pending`.
+
+        Returns (facts still needing another round, accepted candidates
+        from this round, rejections from this round).
+        """
         rejections: list[ClueRejection] = []
-        source_text = source_text_for(fact, article)
+        fact_by_id = {fact.fact_id: (fact, article) for fact, article in pending}
 
-        attempt = 0
-        while True:
-            gen_outcome = await self.generator.generate(fact, article)
-            stats["llm_requests"] += 1
-            if gen_outcome.llm_response is not None:
-                stats["latency"] += gen_outcome.llm_response.latency_seconds
-                stats["tokens"] += gen_outcome.llm_response.usage.total_tokens or 0
-
-            if gen_outcome.error:
+        gen_results = await self.generator.generate_many(pending)
+        staged_by_fact: dict[str, list[StagedCandidate]] = {}
+        finished_fact_ids: set[str] = set()
+        for fact, article in pending:
+            outcome = gen_results[fact.fact_id]
+            count_response(outcome.llm_response)
+            if outcome.error:
                 rejections.append(
                     ClueRejection(
                         fact_id=fact.fact_id,
                         stage="generation",
                         reason="generation_failed",
-                        detail=gen_outcome.error,
+                        detail=outcome.error,
                     )
                 )
-                break
+                finished_fact_ids.add(fact.fact_id)
+                continue
 
             staged: list[StagedCandidate] = []
-            for raw in gen_outcome.raw_candidates:
+            for raw in outcome.raw_candidates:
                 verdict = self.validator.validate(raw, fact, article, news_date)
                 if verdict.staged is None:
                     rejections.append(
@@ -145,50 +174,56 @@ class ClueGenerationAgent:
                     )
                 else:
                     staged.append(verdict.staged)
+            staged_by_fact[fact.fact_id] = staged
 
+        verify_keys = [fid for fid, staged in staged_by_fact.items() if staged]
+        groups = [staged_by_fact[fid] for fid in verify_keys]
+        verify_outcomes = await self.verifier.verify_many(groups) if groups else []
+
+        accepted: list[ClueCandidate] = []
+        any_passed_by_fact: dict[str, bool] = {}
+        for fid, verify_outcome in zip(verify_keys, verify_outcomes, strict=True):
+            count_response(verify_outcome.llm_response)
+            fact, article = fact_by_id[fid]
+            source_text = source_text_for(fact, article)
             any_passed = False
-            if staged:
-                verify_outcome = await self.verifier.verify_batch(staged)
-                stats["llm_requests"] += 1
-                if verify_outcome.llm_response is not None:
-                    stats["latency"] += verify_outcome.llm_response.latency_seconds
-                    stats["tokens"] += verify_outcome.llm_response.usage.total_tokens or 0
-
-                for staged_candidate in staged:
-                    verification = verify_outcome.results_by_style.get(staged_candidate.style)
-                    if verification is None or not verification.passes:
-                        rejections.append(
-                            ClueRejection(
-                                fact_id=fact.fact_id,
-                                stage="verification",
-                                reason="verification_failed",
-                                detail=verification.notes if verification else "no result",
-                            )
-                        )
-                        continue
-                    any_passed = True
-                    quality = score_candidate(staged_candidate, source_text, verification)
-                    accepted.append(
-                        ClueCandidate(
-                            candidate_id=f"{fact.fact_id}-{staged_candidate.style}",
-                            fact_id=fact.fact_id,
-                            answer=fact.answer,
-                            clue=staged_candidate.clue,
-                            topic=fact.topic,
-                            depth=fact.depth,
-                            style=staged_candidate.style,
-                            answer_type=fact.answer_type,
-                            familiarity=estimate_familiarity(fact.answer, fact.answer_type),
-                            answer_length=len(fact.answer),
-                            source_article_id=fact.article_id,
-                            evidence=staged_candidate.evidence,
-                            quality=quality,
+            for staged_candidate in staged_by_fact[fid]:
+                verification = verify_outcome.results_by_style.get(staged_candidate.style)
+                if verification is None or not verification.passes:
+                    rejections.append(
+                        ClueRejection(
+                            fact_id=fid,
+                            stage="verification",
+                            reason="verification_failed",
+                            detail=verification.notes if verification else "no result",
                         )
                     )
+                    continue
+                any_passed = True
+                quality = score_candidate(staged_candidate, source_text, verification)
+                accepted.append(
+                    ClueCandidate(
+                        candidate_id=f"{fid}-{staged_candidate.style}",
+                        fact_id=fid,
+                        answer=fact.answer,
+                        clue=staged_candidate.clue,
+                        topic=fact.topic,
+                        depth=fact.depth,
+                        style=staged_candidate.style,
+                        answer_type=fact.answer_type,
+                        familiarity=estimate_familiarity(fact.answer, fact.answer_type),
+                        answer_length=len(fact.answer),
+                        source_article_id=fact.article_id,
+                        evidence=staged_candidate.evidence,
+                        quality=quality,
+                    )
+                )
+            any_passed_by_fact[fid] = any_passed
 
-            if any_passed or attempt >= self.max_regenerations_per_fact:
-                break
-            attempt += 1
-            stats["regenerations"] += 1
-
-        return accepted, rejections, stats
+        next_pending = [
+            (fact, article)
+            for fact, article in pending
+            if fact.fact_id not in finished_fact_ids
+            and not any_passed_by_fact.get(fact.fact_id, False)
+        ]
+        return next_pending, accepted, rejections

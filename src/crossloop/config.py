@@ -112,6 +112,67 @@ class Settings(BaseSettings):
         description="Cumulative full-article budget; excess degrades to headlines",
     )
 
+    # Per-component LLM provider overrides (quota optimization). Empty string
+    # means "inherit the generic llm_provider/model_name/api_key/api_base_url
+    # above" -- so leaving all of these unset reproduces pre-existing,
+    # single-provider behavior exactly.
+    extraction_llm_provider: str = Field(default="")
+    extraction_model_name: str = Field(default="")
+    extraction_api_key: str = Field(default="")
+    extraction_api_base_url: str = Field(default="")
+
+    generation_llm_provider: str = Field(default="")
+    generation_model_name: str = Field(default="")
+    generation_api_key: str = Field(default="")
+    generation_api_base_url: str = Field(default="")
+
+    verification_llm_provider: str = Field(
+        default="openai_compatible",
+        description="Defaults to Groq via the OpenAI-compatible wire format",
+    )
+    verification_model_name: str = Field(default="openai/gpt-oss-20b")
+    verification_api_key: str = Field(
+        default="", description="Groq API key; separate from `api_key`"
+    )
+    verification_api_base_url: str = Field(default="https://api.groq.com/openai/v1")
+    verification_max_tokens: int | None = Field(
+        default=2000,
+        description="Reasoning models can truncate batched JSON output before writing the "
+        "answer if left unbounded; None disables (provider default).",
+    )
+    verification_reasoning_effort: str | None = Field(
+        default="low", description="Passed through as-is; None omits the field entirely"
+    )
+
+    player_llm_provider: str = Field(default="")
+    player_model_name: str = Field(default="")
+    player_api_key: str = Field(default="")
+    player_api_base_url: str = Field(default="")
+
+    # Groq has its own pacing/retry profile (generous per-minute limits, but
+    # a tiny 100 req/day + ~500k tokens/day free-tier ceiling) -- kept
+    # separate from the `llm_*` fields above, which remain Gemini's.
+    groq_timeout_seconds: float = Field(default=30.0)
+    groq_max_retries: int = Field(default=3)
+    groq_retry_base_delay_seconds: float = Field(default=1.0)
+    groq_min_request_interval_seconds: float = Field(default=1.0, ge=0.0)
+
+    # Free-tier daily quotas, used only for preflight estimation/reporting --
+    # never enforced as a hard client-side cap (the provider enforces it).
+    gemini_daily_request_quota: int = Field(default=500, ge=1)
+    groq_daily_request_quota: int = Field(default=100, ge=1)
+    groq_daily_token_quota: int = Field(default=500_000, ge=1)
+
+    # Token-aware (char-proxy) batch sizing. `*_batch_max_items <= 1`
+    # disables batching for that component, reproducing the original
+    # one-call-per-item behavior exactly.
+    extraction_batch_max_items: int = Field(default=1, ge=1)
+    extraction_batch_max_chars: int = Field(default=12000, ge=1)
+    generation_batch_max_items: int = Field(default=1, ge=1)
+    generation_batch_max_chars: int = Field(default=12000, ge=1)
+    verification_batch_max_items: int = Field(default=1, ge=1)
+    verification_batch_max_chars: int = Field(default=12000, ge=1)
+
 
 def get_settings() -> Settings:
     """Load settings fresh from the current environment / .env file."""

@@ -12,3 +12,6 @@ output/*.json
 !output/.gitkeep
 .DS_Store
 data/news/
+data/runs/
+data/evaluations/
+data/crossloop.db

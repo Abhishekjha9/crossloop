@@ -8,7 +8,7 @@ from crossloop.llm.base import (
     LLMUsage,
 )
 from crossloop.llm.bootstrap import register_default_providers
-from crossloop.llm.factory import create_provider, register_provider
+from crossloop.llm.factory import create_component_provider, create_provider, register_provider
 
 __all__ = [
     "LLMError",
@@ -18,6 +18,7 @@ __all__ = [
     "LLMResponse",
     "LLMResponseError",
     "LLMUsage",
+    "create_component_provider",
     "create_provider",
     "register_default_providers",
     "register_provider",

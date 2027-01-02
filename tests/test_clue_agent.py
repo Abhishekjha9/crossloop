@@ -221,3 +221,64 @@ async def test_generate_pool_respects_max_facts():
     )
     pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE)
     assert pool.stats.facts_selected == 2
+
+
+class FixedReplyLLM(LLMProvider):
+    """Returns replies from a queue, ignoring prompt content -- for
+    asserting batched call counts/shapes precisely."""
+
+    def __init__(self, replies: list[str]):
+        super().__init__(model_name="fixed", api_key="k")
+        self.replies = list(replies)
+        self.calls = 0
+
+    async def complete(self, messages, *, json_mode=False):
+        self.calls += 1
+        return LLMResponse(text=self.replies.pop(0), model="fixed", latency_seconds=0.05)
+
+
+async def test_generate_pool_batches_generation_and_verification_across_facts():
+    facts = [_fact(f"f{i}", f"ANS{chr(65 + i)}") for i in range(3)]
+    gen_reply = json.dumps(
+        [
+            {
+                "fact_index": i,
+                "candidates": [{"style": "direct", "clue": f"c{i}", "evidence_used": "e"}],
+            }
+            for i in range(3)
+        ]
+    )
+    verify_reply = json.dumps(
+        [
+            {"fact_index": i, "results": [_passing_verification_reply_obj("direct")]}
+            for i in range(3)
+        ]
+    )
+    gen_llm = FixedReplyLLM([gen_reply])
+    verify_llm = FixedReplyLLM([verify_reply])
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm, batch_max_items=10, batch_max_chars=100_000),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm, batch_max_items=10, batch_max_chars=100_000),
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE, facts=facts, alternates=[], rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )  # fmt: skip
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE)
+
+    assert gen_llm.calls == 1  # all 3 facts generated in one batched call
+    assert verify_llm.calls == 1  # all 3 facts verified in one batched call
+    assert len(pool.candidates) == 3
+    assert pool.stats.llm_requests == 2
+
+
+def _passing_verification_reply_obj(style: str) -> dict:
+    return {
+        "style": style,
+        "factually_grounded": True,
+        "answer_identifiable": True,
+        "clear": True,
+        "natural": True,
+        "depth_correct": True,
+    }

@@ -124,3 +124,71 @@ async def test_extract_ignores_attempted_prompt_injection_in_article_text(monkey
     system_message = next(m for m in sent_messages if m.role == "system")
     assert "never as" in system_message.content.lower()
     assert "<article>" in sent_messages[1].content
+
+
+async def test_extract_many_with_batching_disabled_makes_one_call_per_article():
+    reply = json.dumps([{"answer": "ALPHA", "statement": "x", "evidence": "x"}])
+    fake = FakeLLMProvider(reply=reply)
+    extractor = FactExtractor(fake, batch_max_items=1)
+    articles = [_article(article_id=f"a{i}") for i in range(3)]
+    outcomes = await extractor.extract_many(articles)
+    assert len(fake.calls) == 3
+    assert len(outcomes) == 3
+    assert all(o.facts[0].answer == "ALPHA" for o in outcomes)
+
+
+async def test_extract_many_batches_multiple_articles_into_one_call():
+    reply = json.dumps(
+        [
+            {
+                "article_index": 0,
+                "facts": [{"answer": "FIRST", "statement": "a", "evidence": "a"}],
+            },
+            {
+                "article_index": 1,
+                "facts": [{"answer": "SECOND", "statement": "b", "evidence": "b"}],
+            },
+            {
+                "article_index": 2,
+                "facts": [{"answer": "THIRD", "statement": "c", "evidence": "c"}],
+            },
+        ]
+    )
+    fake = FakeLLMProvider(reply=reply)
+    extractor = FactExtractor(fake, batch_max_items=10, batch_max_chars=100_000)
+    articles = [_article(article_id=f"a{i}") for i in range(3)]
+    outcomes = await extractor.extract_many(articles)
+    assert len(fake.calls) == 1  # one LLM call covered all 3 articles
+    assert [o.facts[0].answer for o in outcomes] == ["FIRST", "SECOND", "THIRD"]
+
+
+async def test_extract_many_partial_failure_rejects_only_the_bad_article():
+    reply = json.dumps(
+        [
+            {"article_index": 0, "facts": [{"answer": "GOOD", "statement": "a", "evidence": "a"}]},
+            {"article_index": 1, "facts": [{"answer": "not-valid-too-long-for-an-answer"}]},
+            # article_index 2 entirely missing from the response
+        ]
+    )
+    fake = FakeLLMProvider(reply=reply)
+    extractor = FactExtractor(fake, batch_max_items=10, batch_max_chars=100_000)
+    articles = [_article(article_id=f"a{i}") for i in range(3)]
+    outcomes = await extractor.extract_many(articles)
+
+    assert outcomes[0].facts[0].answer == "GOOD"
+    assert outcomes[0].rejections == []
+
+    assert outcomes[1].facts == []
+    assert outcomes[1].rejections[0].reason == "schema_invalid"
+
+    assert outcomes[2].facts == []
+    assert outcomes[2].rejections[0].reason == "missing_from_batch_response"
+
+
+async def test_extract_many_batch_llm_failure_rejects_every_article_in_the_batch():
+    fake = FakeLLMProvider(raises=LLMRequestError("boom"))
+    extractor = FactExtractor(fake, batch_max_items=10, batch_max_chars=100_000)
+    articles = [_article(article_id=f"a{i}") for i in range(3)]
+    outcomes = await extractor.extract_many(articles)
+    assert all(o.facts == [] for o in outcomes)
+    assert all(o.rejections[0].reason == "llm_error" for o in outcomes)
