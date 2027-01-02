@@ -24,7 +24,10 @@ class ScriptedLLM(LLMProvider):
         self.calls.append(user[:40])
         for marker, queue in self.replies.items():
             if marker in user and queue:
-                return LLMResponse(text=queue.pop(0), model="scripted", latency_seconds=0.05)
+                reply = queue.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return LLMResponse(text=reply, model="scripted", latency_seconds=0.05)
         return LLMResponse(text="[]", model="scripted", latency_seconds=0.05)
 
 
@@ -282,3 +285,34 @@ def _passing_verification_reply_obj(style: str) -> dict:
         "natural": True,
         "depth_correct": True,
     }
+
+
+async def test_verification_infra_failure_is_never_labeled_as_a_content_rejection():
+    """A provider/timeout failure during verification must not look like a
+    genuine negative verdict in the rejection-reason breakdown -- otherwise
+    a transient outage masquerades as "this clue is weak", corrupting the
+    honest diagnosis of why a pool came up short."""
+    from crossloop.llm.base import LLMRequestError
+
+    gen_reply = json.dumps(
+        [{"style": "direct", "clue": "It happened in the match today", "evidence_used": "e"}]
+    )
+    gen_llm = ScriptedLLM({"CRICKET": [gen_reply, gen_reply]})
+    outage = LLMRequestError("simulated outage")
+    verify_llm = ScriptedLLM({"direct": [outage, outage]})
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm),
+        max_regenerations_per_fact=1,
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE, facts=[_fact("f1", "CRICKET")], alternates=[], rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )  # fmt: skip
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE)
+
+    assert pool.candidates == []
+    reasons = {r.reason for r in pool.rejections if r.stage == "verification"}
+    assert reasons == {"verification_unavailable"}
+    assert "verification_failed" not in reasons

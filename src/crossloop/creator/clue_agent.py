@@ -187,15 +187,26 @@ class ClueGenerationAgent:
             fact, article = fact_by_id[fid]
             source_text = source_text_for(fact, article)
             any_passed = False
+            # An infra failure (provider error/timeout, or a malformed
+            # response that never yields a verdict) is not evidence the
+            # clue is weak -- label it distinctly so it's never confused
+            # with a genuine negative verification verdict in the pool's
+            # rejection-reason breakdown.
+            infra_unavailable = verify_outcome.error is not None
             for staged_candidate in staged_by_fact[fid]:
                 verification = verify_outcome.results_by_style.get(staged_candidate.style)
                 if verification is None or not verification.passes:
+                    reason = (
+                        "verification_unavailable" if infra_unavailable else "verification_failed"
+                    )
+                    detail = (
+                        verify_outcome.error
+                        if infra_unavailable
+                        else (verification.notes if verification else "no result")
+                    )
                     rejections.append(
                         ClueRejection(
-                            fact_id=fid,
-                            stage="verification",
-                            reason="verification_failed",
-                            detail=verification.notes if verification else "no result",
+                            fact_id=fid, stage="verification", reason=reason, detail=detail
                         )
                     )
                     continue
