@@ -1,4 +1,5 @@
 import { NavLink } from "./Router";
+import Logo from "./Logo";
 
 const LINKS = [
   { to: "/", label: "Overview" },
@@ -12,7 +13,7 @@ export default function Nav() {
     <nav className="topnav">
       <div className="topnav-inner">
         <a href="#/" className="wordmark">
-          <span className="dot" />
+          <Logo />
           CrossLoop
         </a>
         <div className="navlinks">

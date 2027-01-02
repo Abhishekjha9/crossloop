@@ -1,10 +1,10 @@
-.dash { padding: 0 0 clamp(2.5rem, 5vw, 3.5rem); }
+.dash { padding: 0 0 clamp(2rem, 4vw, 3rem); position: relative; z-index: 1; }
 .dash-grid {
-  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1rem; grid-auto-rows: minmax(100px, auto);
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.65rem; grid-auto-rows: minmax(100px, auto);
 }
 @media (max-width: 980px) { .dash-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-.dp { padding: 1.2rem 1.3rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.dp { padding: 1.1rem 1.2rem; display: flex; flex-direction: column; gap: 0.55rem; }
 .dp .dp-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .dp .dp-label { font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-faint); display: flex; align-items: center; gap: 0.4rem; }
 .dp .dp-title { font-family: var(--display); font-weight: 700; font-size: 1rem; }

@@ -11,6 +11,15 @@ export default function Overview() {
   return (
     <div className="shell">
       <section className="hero">
+        <motion.div
+          className="hero-stage"
+          initial={{ opacity: 0, scale: 0.96 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.6, ease: "easeOut", delay: 0.1 }}
+        >
+          <HeroScene />
+        </motion.div>
+
         <div className="hero-top">
           <motion.div
             className="hero-copy"
@@ -32,15 +41,6 @@ export default function Overview() {
                 Explore the Experiment
               </a>
             </div>
-          </motion.div>
-
-          <motion.div
-            className="hero-stage"
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.6, ease: "easeOut", delay: 0.1 }}
-          >
-            <HeroScene />
           </motion.div>
         </div>
 
