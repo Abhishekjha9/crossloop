@@ -51,6 +51,18 @@ class LLMResponseError(LLMError):
     """Request succeeded but the response body could not be parsed as expected."""
 
 
+class LLMQuotaExhaustedError(LLMError):
+    """A genuine quota exhaustion (daily/hourly scale) with a known reset
+    time, as opposed to a short transient rate limit -- callers should pause
+    for `retry_after_seconds` and retry rather than treating this as a
+    content-level failure or burning further retry attempts against an
+    empty quota."""
+
+    def __init__(self, message: str, retry_after_seconds: float) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
 class LLMProvider(ABC):
     """Contract every concrete LLM backend must implement."""
 

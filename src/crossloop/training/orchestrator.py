@@ -36,6 +36,7 @@ from pathlib import Path
 from crossloop.creator.clue_pipeline import CluePipeline
 from crossloop.creator.puzzle_agent import NewsCreatorAgent
 from crossloop.learning.bayesian_model import DifficultyModel
+from crossloop.llm.base import LLMQuotaExhaustedError
 from crossloop.news.pipeline import NewsPipeline
 from crossloop.player.simulation import GameSimulationPipeline
 from crossloop.schemas.learning import AdaptivePolicy, LearningState
@@ -238,6 +239,14 @@ class TrainingOrchestrator:
                 entry, updated_state = await self._run_round(
                     run_id, round_number, news_date, checkpoint.learning_state
                 )
+            except LLMQuotaExhaustedError:
+                # Not a round failure: a provider's quota was exhausted with
+                # a known reset time. Checkpoint status is left untouched
+                # (still "in_progress"/"failed" from before, never
+                # overwritten here) -- any partial clue-generation progress
+                # was already persisted incrementally via the clue
+                # checkpoint, so --resume repeats nothing that succeeded.
+                raise
             except Exception as exc:
                 failure = RoundFailure(news_date=news_date, stage="round", error=str(exc))
                 checkpoint = checkpoint.model_copy(update={"failure": failure, "status": "failed"})

@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from crossloop.schemas.clue import CandidatePool
+from crossloop.schemas.clue import CandidatePool, ClueCheckpoint
 from crossloop.schemas.construction import ConstructionResult
 from crossloop.schemas.gameplay import PlayCacheEntry
 from crossloop.schemas.news import FactBank, NewsAcquisitionResult
@@ -21,6 +21,7 @@ from crossloop.schemas.puzzle import CrosswordPuzzle
 _ARTICLES_FILE = "articles.json"
 _FACTS_FILE = "facts.json"
 _CLUES_FILE = "clues.json"
+_CLUE_CHECKPOINT_FILE = "clue_checkpoint.json"
 _PUZZLE_DRAFT_FILE = "puzzle_draft.json"
 _PUZZLE_FINAL_FILE = "puzzle_final.json"
 
@@ -102,6 +103,29 @@ class NewsStore:
         if not path.exists():
             return None
         return CandidatePool.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def save_clue_checkpoint(
+        self, checkpoint: ClueCheckpoint, *, allow_eval_access: bool = False
+    ) -> None:
+        self._guard(checkpoint.news_date, allow_eval_access)
+        path = self._writable_dir(checkpoint.news_date) / _CLUE_CHECKPOINT_FILE
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(checkpoint.model_dump_json(indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+    def load_clue_checkpoint(
+        self, news_date: date, *, allow_eval_access: bool = False
+    ) -> ClueCheckpoint | None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / _CLUE_CHECKPOINT_FILE
+        if not path.exists():
+            return None
+        return ClueCheckpoint.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def clear_clue_checkpoint(self, news_date: date, *, allow_eval_access: bool = False) -> None:
+        self._guard(news_date, allow_eval_access)
+        path = self._dir(news_date) / _CLUE_CHECKPOINT_FILE
+        path.unlink(missing_ok=True)
 
     def has_puzzle_draft(self, news_date: date) -> bool:
         return (self._dir(news_date) / _PUZZLE_DRAFT_FILE).exists()

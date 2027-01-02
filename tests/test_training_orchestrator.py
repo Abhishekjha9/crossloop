@@ -348,6 +348,30 @@ def test_failure_handling_never_silently_skips_a_round(tmp_path):
     assert len(checkpoint.log_entries) == 2  # never fabricated a 3rd entry
 
 
+def test_quota_exhaustion_is_never_recorded_as_a_round_failure(tmp_path):
+    """A provider quota exhaustion must propagate distinctly, not be
+    converted into a RoundFailure/checkpoint status=failed -- the caller
+    (CLI) is expected to pause and retry, not treat this as broken."""
+    from crossloop.llm.base import LLMQuotaExhaustedError
+
+    orchestrator, store = _orchestrator(tmp_path)
+
+    class QuotaExhaustedOnThird(FakePlayerPipeline):
+        async def simulate_all(self, puzzle, articles, *, refresh=False):
+            if puzzle.news_date == FIVE_DATES[2]:
+                raise LLMQuotaExhaustedError("daily quota exhausted", retry_after_seconds=3600.0)
+            return await super().simulate_all(puzzle, articles, refresh=refresh)
+
+    orchestrator.player_pipeline = QuotaExhaustedOnThird(store)
+    with pytest.raises(LLMQuotaExhaustedError):
+        asyncio.run(_run(orchestrator, run_id="run-quota"))
+
+    checkpoint = orchestrator.load_checkpoint("run-quota")
+    assert checkpoint.failure is None
+    assert checkpoint.status == "in_progress"
+    assert len(checkpoint.completed_dates) == 2
+
+
 def test_valid_output_serialization_round_trips(tmp_path):
     orchestrator, _ = _orchestrator(tmp_path)
     checkpoint = asyncio.run(_run(orchestrator, run_id="run-j"))

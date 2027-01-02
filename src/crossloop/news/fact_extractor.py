@@ -15,7 +15,13 @@ from typing import NamedTuple
 
 from pydantic import ValidationError
 
-from crossloop.llm.base import LLMError, LLMMessage, LLMProvider, LLMResponse
+from crossloop.llm.base import (
+    LLMError,
+    LLMMessage,
+    LLMProvider,
+    LLMQuotaExhaustedError,
+    LLMResponse,
+)
 from crossloop.llm.batching import chunk_by_budget
 from crossloop.schemas.news import FactRejection, NewsArticle, NewsFact
 
@@ -152,6 +158,10 @@ class FactExtractor:
         messages = _build_messages(article)
         try:
             response = await self.llm.complete(messages, json_mode=True)
+        except LLMQuotaExhaustedError:
+            # Propagate unchanged: a genuine quota exhaustion is not a
+            # content-level failure and must reach the caller's pause logic.
+            raise
         except LLMError as exc:
             logger.warning("LLM call failed for article %s: %s", article.article_id, exc)
             return ExtractionOutcome(
@@ -216,6 +226,10 @@ class FactExtractor:
         messages = _build_batch_messages(chunk)
         try:
             response = await self.llm.complete(messages, json_mode=True)
+        except LLMQuotaExhaustedError:
+            # Propagate unchanged: a genuine quota exhaustion is not a
+            # content-level failure and must reach the caller's pause logic.
+            raise
         except LLMError as exc:
             logger.warning("batched LLM call failed for %d articles: %s", len(chunk), exc)
             return [

@@ -16,7 +16,7 @@ from crossloop.creator.prompts import (
     build_batch_generation_messages,
     build_generation_messages,
 )
-from crossloop.llm.base import LLMError, LLMProvider, LLMResponse
+from crossloop.llm.base import LLMError, LLMProvider, LLMQuotaExhaustedError, LLMResponse
 from crossloop.llm.batching import chunk_by_budget
 from crossloop.schemas.clue import CLUE_STYLES
 from crossloop.schemas.news import NewsArticle, NewsFact
@@ -120,6 +120,8 @@ class ClueGenerator:
         for attempt in range(1, self.max_parse_retries + 2):
             try:
                 response = await self.llm.complete(messages, json_mode=True)
+            except LLMQuotaExhaustedError:
+                raise
             except LLMError as exc:
                 logger.warning("clue generation LLM call failed for %s: %s", fact.fact_id, exc)
                 outcome = GenerationOutcome(
@@ -209,6 +211,8 @@ class ClueGenerator:
         for attempt in range(1, self.max_parse_retries + 2):
             try:
                 response = await self.llm.complete(messages, json_mode=True)
+            except LLMQuotaExhaustedError:
+                raise
             except LLMError as exc:
                 logger.warning("batched clue generation LLM call failed: %s", exc)
                 outcomes = {

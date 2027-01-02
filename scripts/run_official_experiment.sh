@@ -1,8 +1,11 @@
 #!/bin/bash
 # Runs the official, optimized-config training + evaluation experiment to
-# completion, retrying with backoff on failure (e.g. daily quota exhaustion)
-# without any extra diagnostic calls that would themselves burn quota.
-# Safe to re-run: everything downstream is idempotent (checkpoint-resumable).
+# completion. On a genuine provider quota exhaustion (exit code 2,
+# "QUOTA_PAUSED retry_after_seconds=N" printed by the CLI), sleeps exactly
+# the provider's own stated reset time before retrying -- never a blind
+# guess. Any other failure falls back to a fixed-interval retry. Safe to
+# re-run: everything downstream (round/date checkpoints, per-batch clue
+# checkpoints) is idempotent.
 set -uo pipefail
 cd /Users/abhisk/Desktop/crossloop
 
@@ -11,8 +14,10 @@ EVAL_RUN_ID="${EVAL_RUN_ID:-official-eval-1}"
 TRAINING_DATES="2026-12-14,2026-12-15,2026-12-16,2026-12-17,2026-12-18"
 EVAL_DATES="2026-12-20,2026-12-22,2027-01-01"
 SUBMISSION_DATE="2027-01-02"
-RETRY_WAIT_SECONDS=1800  # 30 min between failed-attempt retries
-MAX_WAIT_SECONDS=$((12 * 3600))
+FALLBACK_WAIT_SECONDS=1800   # used only when no quota-reset time was parseable
+MAX_QUOTA_WAIT_SECONDS=$((23 * 3600))  # sanity cap on a single parsed reset
+MAX_WAIT_SECONDS=$((30 * 3600))
+QUOTA_BUFFER_SECONDS=15
 
 training_status() {
   uv run python -c "
@@ -34,6 +39,26 @@ except FileNotFoundError:
 " 2>/dev/null | tail -1
 }
 
+# Runs "$@", returns the exit code. If it was a quota pause (2), echoes the
+# number of seconds to sleep on stdout; otherwise echoes $FALLBACK_WAIT_SECONDS.
+run_and_get_wait() {
+  local out
+  out=$("$@" 2>&1)
+  local code=$?
+  echo "$out"
+  if [ "$code" -eq 2 ]; then
+    local seconds
+    seconds=$(echo "$out" | grep -oE 'retry_after_seconds=[0-9.]+' | tail -1 | cut -d= -f2)
+    if [ -n "$seconds" ]; then
+      seconds=${seconds%.*}
+      [ "$seconds" -gt "$MAX_QUOTA_WAIT_SECONDS" ] && seconds="$MAX_QUOTA_WAIT_SECONDS"
+      echo "WAITSECONDS:$((seconds + QUOTA_BUFFER_SECONDS))"
+      return
+    fi
+  fi
+  echo "WAITSECONDS:$FALLBACK_WAIT_SECONDS"
+}
+
 echo "=== $(date -u +%FT%TZ) starting official experiment run_id=$RUN_ID eval_run_id=$EVAL_RUN_ID ==="
 
 elapsed=0
@@ -45,13 +70,14 @@ while [ "$(training_status)" != "completed" ]; do
   resume_flag=""
   [ "$(training_status)" != "missing" ] && resume_flag="--resume"
   echo "=== $(date -u +%FT%TZ) attempting run-training $resume_flag ==="
-  uv run crossloop run-training --dates "$TRAINING_DATES" --run-id "$RUN_ID" $resume_flag
-  code=$?
-  echo "=== $(date -u +%FT%TZ) run-training exited $code; checkpoint status=$(training_status) ==="
+  output=$(run_and_get_wait uv run crossloop run-training --dates "$TRAINING_DATES" --run-id "$RUN_ID" $resume_flag)
+  echo "$output" | grep -v '^WAITSECONDS:'
+  wait_seconds=$(echo "$output" | grep -oE 'WAITSECONDS:[0-9]+' | tail -1 | cut -d: -f2)
+  echo "=== $(date -u +%FT%TZ) run-training attempt done; checkpoint status=$(training_status) ==="
   if [ "$(training_status)" != "completed" ]; then
-    echo "=== $(date -u +%FT%TZ) sleeping ${RETRY_WAIT_SECONDS}s before retry ==="
-    sleep "$RETRY_WAIT_SECONDS"
-    elapsed=$((elapsed + RETRY_WAIT_SECONDS))
+    echo "=== $(date -u +%FT%TZ) sleeping ${wait_seconds}s before retry ==="
+    sleep "$wait_seconds"
+    elapsed=$((elapsed + wait_seconds))
   fi
 done
 
@@ -66,14 +92,15 @@ while [ "$(eval_status)" != "completed" ]; do
   resume_flag=""
   [ "$(eval_status)" != "missing" ] && resume_flag="--resume"
   echo "=== $(date -u +%FT%TZ) attempting evaluate $resume_flag ==="
-  uv run crossloop evaluate --training-run "$RUN_ID" --dates "$EVAL_DATES" \
-    --submission-date "$SUBMISSION_DATE" --run-id "$EVAL_RUN_ID" $resume_flag
-  code=$?
-  echo "=== $(date -u +%FT%TZ) evaluate exited $code; checkpoint status=$(eval_status) ==="
+  output=$(run_and_get_wait uv run crossloop evaluate --training-run "$RUN_ID" --dates "$EVAL_DATES" \
+    --submission-date "$SUBMISSION_DATE" --run-id "$EVAL_RUN_ID" $resume_flag)
+  echo "$output" | grep -v '^WAITSECONDS:'
+  wait_seconds=$(echo "$output" | grep -oE 'WAITSECONDS:[0-9]+' | tail -1 | cut -d: -f2)
+  echo "=== $(date -u +%FT%TZ) evaluate attempt done; checkpoint status=$(eval_status) ==="
   if [ "$(eval_status)" != "completed" ]; then
-    echo "=== $(date -u +%FT%TZ) sleeping ${RETRY_WAIT_SECONDS}s before retry ==="
-    sleep "$RETRY_WAIT_SECONDS"
-    elapsed=$((elapsed + RETRY_WAIT_SECONDS))
+    echo "=== $(date -u +%FT%TZ) sleeping ${wait_seconds}s before retry ==="
+    sleep "$wait_seconds"
+    elapsed=$((elapsed + wait_seconds))
   fi
 done
 

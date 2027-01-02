@@ -33,8 +33,20 @@ class CluePipeline:
             raise RuntimeError(f"no ingested articles cached for {news_date}; run ingest first")
         articles_by_id = {a.article_id: a for a in acquisition.articles}
 
-        pool = await self.agent.generate_pool(fact_bank, articles_by_id, news_date)
+        checkpoint = self.store.load_clue_checkpoint(news_date, allow_eval_access=allow_eval_access)
+
+        def _persist_checkpoint(cp) -> None:
+            self.store.save_clue_checkpoint(cp, allow_eval_access=allow_eval_access)
+
+        pool = await self.agent.generate_pool(
+            fact_bank,
+            articles_by_id,
+            news_date,
+            checkpoint=checkpoint,
+            on_checkpoint=_persist_checkpoint,
+        )
         self.store.save_candidate_pool(pool, allow_eval_access=allow_eval_access)
+        self.store.clear_clue_checkpoint(news_date, allow_eval_access=allow_eval_access)
         return pool
 
     def inspect(self, news_date: date) -> CandidatePool | None:

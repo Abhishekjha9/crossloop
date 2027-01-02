@@ -134,3 +134,28 @@ class CandidatePool(BaseModel):
         for candidate in self.candidates:
             grouped.setdefault(candidate.answer, []).append(candidate)
         return grouped
+
+
+class ClueCheckpoint(BaseModel):
+    """Persisted, resumable progress for one date's in-flight clue
+    generation run. A process restart (e.g. after a quota-exhaustion pause)
+    loads this and only retries genuinely-unresolved facts -- a successful
+    generation or verification response is never repeated.
+
+    `staged_by_fact` holds already-generated, already-validated candidates
+    (style/clue/evidence only -- the owning fact/article are reconstructed
+    from the caller's own fact bank, never re-fetched) for facts that still
+    need *verification* only, distinct from facts that need a full
+    generate+validate+verify cycle.
+    """
+
+    news_date: date
+    accepted: list[ClueCandidate] = Field(default_factory=list)
+    rejections: list[ClueRejection] = Field(default_factory=list)
+    resolved_fact_ids: list[str] = Field(default_factory=list)
+    staged_by_fact: dict[str, list[dict]] = Field(default_factory=dict)
+    content_attempts_by_fact: dict[str, int] = Field(default_factory=dict)
+    infra_attempts_by_fact: dict[str, int] = Field(default_factory=dict)
+    llm_requests: int = 0
+    total_latency_seconds: float = 0.0
+    total_tokens: int = 0

@@ -26,7 +26,11 @@ from crossloop.held_out_eval import (
     estimate_evaluation_quota,
 )
 from crossloop.learning.engine import LearningEngine
-from crossloop.llm import create_component_provider, register_default_providers
+from crossloop.llm import (
+    LLMQuotaExhaustedError,
+    create_component_provider,
+    register_default_providers,
+)
 from crossloop.news import (
     CategoryAcquirer,
     FactExtractor,
@@ -661,6 +665,9 @@ def run_training(
     orchestrator = _build_training_orchestrator(seed=seed)
     try:
         checkpoint = asyncio.run(orchestrator.run(date_list, run_id, resume=resume))
+    except LLMQuotaExhaustedError as exc:
+        typer.echo(f"QUOTA_PAUSED retry_after_seconds={exc.retry_after_seconds:.1f}: {exc}")
+        raise typer.Exit(code=2) from exc
     except TrainingRunError as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=1) from exc
@@ -718,6 +725,9 @@ def evaluate(
         )
         settings = get_settings()
         exported = orchestrator.export_final_puzzles(run_id, settings.output_dir)
+    except LLMQuotaExhaustedError as exc:
+        typer.echo(f"QUOTA_PAUSED retry_after_seconds={exc.retry_after_seconds:.1f}: {exc}")
+        raise typer.Exit(code=2) from exc
     except EvaluationRunError as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=1) from exc

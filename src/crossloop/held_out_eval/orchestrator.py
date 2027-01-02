@@ -21,6 +21,7 @@ from pathlib import Path
 from crossloop.construction.puzzle_constructor import best_clue_by_answer
 from crossloop.creator.clue_pipeline import CluePipeline
 from crossloop.creator.puzzle_agent import NewsCreatorAgent
+from crossloop.llm.base import LLMQuotaExhaustedError
 from crossloop.news.pipeline import NewsPipeline
 from crossloop.player.agent import PlayerAgent
 from crossloop.player.simulation import run_persona
@@ -221,6 +222,11 @@ class EvaluationOrchestrator:
                 comparison = await self._run_date(
                     run_id, idx, news_date, initial_policy, final_policy, training_checkpoint
                 )
+            except LLMQuotaExhaustedError:
+                # Not a failure: propagate so the caller can pause for the
+                # provider's actual reset time and retry, repeating nothing
+                # that already succeeded (clue generation is checkpointed).
+                raise
             except Exception as exc:
                 failure = RoundFailure(news_date=news_date, stage="evaluate", error=str(exc))
                 checkpoint = checkpoint.model_copy(update={"failure": failure, "status": "failed"})

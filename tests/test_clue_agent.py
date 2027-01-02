@@ -305,6 +305,7 @@ async def test_verification_infra_failure_is_never_labeled_as_a_content_rejectio
         validator=ClueValidator(),
         verifier=SemanticVerifier(verify_llm),
         max_regenerations_per_fact=1,
+        max_infra_retries_per_fact=1,
     )
     bank = FactBank(
         news_date=NEWS_DATE, facts=[_fact("f1", "CRICKET")], alternates=[], rejections=[],
@@ -314,5 +315,89 @@ async def test_verification_infra_failure_is_never_labeled_as_a_content_rejectio
 
     assert pool.candidates == []
     reasons = {r.reason for r in pool.rejections if r.stage == "verification"}
-    assert reasons == {"verification_unavailable"}
     assert "verification_failed" not in reasons
+    assert reasons <= {"verification_unavailable", "verification_unavailable_exhausted"}
+
+
+async def test_checkpoint_resume_never_repeats_an_already_resolved_fact():
+    """A fact already resolved (accepted) in a prior process's checkpoint
+    must not be generated or verified again on resume."""
+    from crossloop.schemas.clue import ClueCandidate, ClueCheckpoint, QualityScore
+
+    already_accepted = ClueCandidate(
+        candidate_id="f1-direct", fact_id="f1", answer="CRICKET", clue="Prior clue",
+        topic="sports", depth="article", style="direct", answer_type="event",
+        familiarity=0.5, answer_length=7, source_article_id="a1", evidence="x",
+        quality=QualityScore(
+            grounding=0.8, clarity=0.8, specificity=0.8, relevance=0.8, naturalness=0.8, total=0.8
+        ),
+    )  # fmt: skip
+    checkpoint = ClueCheckpoint(
+        news_date=NEWS_DATE, accepted=[already_accepted], resolved_fact_ids=["f1"]
+    )
+
+    gen_llm = ScriptedLLM({})  # would raise KeyError/empty if ever called for f1
+    verify_llm = ScriptedLLM({})
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm),
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE, facts=[_fact("f1", "CRICKET")], alternates=[], rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )  # fmt: skip
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE, checkpoint=checkpoint)
+
+    assert gen_llm.calls == []
+    assert verify_llm.calls == []
+    assert pool.candidates == [already_accepted]
+
+
+async def test_checkpoint_resume_reverifies_staged_candidates_without_regenerating():
+    """A fact whose generation already succeeded (staged in the checkpoint)
+    but whose verification was interrupted must be re-verified using the
+    exact same clue text, never regenerated."""
+    from crossloop.schemas.clue import ClueCheckpoint
+
+    checkpoint = ClueCheckpoint(
+        news_date=NEWS_DATE,
+        staged_by_fact={"f1": [{"style": "direct", "clue": "A prior clue", "evidence": "e"}]},
+    )
+    gen_llm = ScriptedLLM({})  # never called
+    verify_llm = ScriptedLLM({"direct": [_passing_verification_reply(["direct"])]})
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm),
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE, facts=[_fact("f1", "CRICKET")], alternates=[], rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )  # fmt: skip
+    pool = await agent.generate_pool(bank, {"a1": _article()}, NEWS_DATE, checkpoint=checkpoint)
+
+    assert gen_llm.calls == []
+    assert len(pool.candidates) == 1
+    assert pool.candidates[0].clue == "A prior clue"
+
+
+async def test_on_checkpoint_callback_is_invoked_with_progress():
+    checkpoints = []
+    gen_llm = ScriptedLLM({"CRICKET": [_gen_reply()]})
+    verify_llm = ScriptedLLM({"direct": [_passing_verification_reply(["direct"])]})
+    agent = ClueGenerationAgent(
+        generator=ClueGenerator(gen_llm),
+        validator=ClueValidator(),
+        verifier=SemanticVerifier(verify_llm),
+    )
+    bank = FactBank(
+        news_date=NEWS_DATE, facts=[_fact("f1", "CRICKET")], alternates=[], rejections=[],
+        stats=ExtractionStats(news_date=NEWS_DATE),
+    )  # fmt: skip
+    pool = await agent.generate_pool(
+        bank, {"a1": _article()}, NEWS_DATE, on_checkpoint=checkpoints.append
+    )
+    assert len(checkpoints) >= 1
+    assert checkpoints[-1].resolved_fact_ids == ["f1"]
+    assert len(pool.candidates) == 1
