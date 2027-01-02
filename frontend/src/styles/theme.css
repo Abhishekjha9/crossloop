@@ -1,0 +1,89 @@
+/* CrossLoop — porcelain-white / metallic-emerald design system.
+   Light mode is the only mode: no prefers-color-scheme branch exists here
+   on purpose, per the brief ("light mode must be default regardless of
+   system preference"). */
+:root {
+  --bg: #f0f4f3;
+  --surface: #fcfdfc;
+  --surface-glass: rgba(252, 253, 252, 0.72);
+  --ink: #101713;
+  --ink-soft: #68736e;
+  --ink-faint: #9aa39e;
+  --line: #dde4e1;
+  --line-strong: #c7d0cc;
+  --emerald: #104d36;
+  --emerald-2: #1a7350;
+  --emerald-soft: #dfeae3;
+  --emerald-ink: #0b3223;
+  --forest: #09291d;
+  --teal: #2c6a68;
+  --teal-soft: #e1ebea;
+  --teal-ink: #1a4342;
+  --gold: #9c7a2e;
+  --gold-soft: #f2e9cf;
+  --gold-ink: #5f4a19;
+  --good: #1a7350;
+  --bad: #9c4330;
+  --grid-paper: #ffffff;
+  --grid-ink: #101713;
+  --grid-line: #ccd5d1;
+  --grid-wrong: #9c4330;
+  --grid-good: #1a7350;
+  --shadow-sm: 0 1px 2px rgba(9, 41, 29, 0.05), 0 2px 8px -4px rgba(9, 41, 29, 0.08);
+  --shadow: 0 1px 2px rgba(9, 41, 29, 0.05), 0 12px 32px -16px rgba(9, 41, 29, 0.22);
+  --radius-lg: 20px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
+  --display: "Manrope", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --sans: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+html { color-scheme: light; }
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--emerald-soft); color: var(--emerald-ink); }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3 { font-family: var(--display); font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+button { font-family: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--emerald-2); outline-offset: 2px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.eyebrow {
+  font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.09em; text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.shell { max-width: 1280px; margin: 0 auto; padding: 0 clamp(1.25rem, 3.5vw, 2.5rem); }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  border-radius: 999px; padding: 0.75rem 1.4rem; font-size: 0.89rem; font-weight: 600;
+  border: 1px solid transparent; transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s;
+  white-space: nowrap;
+}
+.btn:active { transform: scale(0.97); }
+.btn-primary { background: linear-gradient(160deg, var(--emerald-2), var(--emerald) 70%, var(--forest)); color: #f3fbf6; box-shadow: var(--shadow-sm); }
+.btn-primary:hover { box-shadow: var(--shadow); }
+.btn-secondary { background: var(--surface); color: var(--ink); border-color: var(--line-strong); }
+.btn-secondary:hover { border-color: var(--emerald); color: var(--emerald-ink); }
+
+.panel {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+footer { border-top: 1px solid var(--line); padding: 1.8rem 0; color: var(--ink-faint); font-size: 0.82rem; margin-top: 1rem; }
+footer .shell { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+}

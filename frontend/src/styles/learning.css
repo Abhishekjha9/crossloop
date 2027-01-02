@@ -1,0 +1,10 @@
+.section-h { font-size: 1.05rem; margin-bottom: 0.9rem; }
+.legend { display: flex; gap: 1.1rem; margin-bottom: 0.6rem; font-size: 0.78rem; color: var(--ink-soft); }
+.legend span { display: flex; align-items: center; gap: 0.35rem; }
+.legend .chip { width: 8px; height: 8px; border-radius: 50%; }
+.round-track { display: flex; flex-direction: column; gap: 0.7rem; margin: 1.2rem 0 2.6rem; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1.25rem, 3vw, 2.5rem); align-items: start; }
+@media (max-width: 760px) { .two-col { grid-template-columns: 1fr; } }
+.policy-card { padding: 1.2rem 1.3rem; margin-bottom: 1rem; }
+.policy-card .pc-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.4rem; flex-wrap: wrap; gap: 0.3rem; }
+.policy-card p { margin: 0.45rem 0 0; color: var(--ink-soft); font-size: 0.88rem; }
